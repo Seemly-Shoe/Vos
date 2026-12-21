@@ -270,7 +270,11 @@ public final class BarRenderer {
             float planeCx = cursor - 5.5f * u - 7f * 0.93f * u;
             RectF pr = new RectF(planeCx - 8f * u, cy - 8f * u,
                     planeCx + 8f * u, cy + 8f * u);
-            if (!avoided(pr, s)) drawPlane(c, planeCx, cy, u, fg);
+            if (!avoided(pr, s)) {
+                drawPlane(c, planeCx, cy, u, fg);
+                // 静音/振动/闹钟等系统图标从飞机左边开始排（以前从电池左边开始，直接叠在飞机上）
+                signalLeft = planeCx - 8f * u;
+            }
         } else {
             if (st.wifi) {
                 float wh = 14.4f * u;
