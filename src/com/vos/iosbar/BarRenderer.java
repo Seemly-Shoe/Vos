@@ -207,7 +207,7 @@ public final class BarRenderer {
             if (timeA > 4) {
             p.setAlpha(timeA);
             c.drawText(st.time, drawX, cy - (p.ascent() + p.descent()) / 2f, p);
-            if (st.locationActive) {
+            if (st.locationActive && Conf.flag("sys_location", true)) {
                 float ah = 6.3f * u; // 12.6pt arrow
                 float arrowCx = drawX + timeW + 4f * u + ah;
                 RectF loc = new RectF(arrowCx - ah, cy - ah,
@@ -282,8 +282,8 @@ public final class BarRenderer {
                     if (!WifiAssets.draw(c, wf, st.wifiLevel, s.darkIcons)) {
                         drawWifi(c, wx, cy - 5.5f * u, u, fg, st.wifiLevel);
                     }
+                    cursor = wx;
                 }
-                cursor = wx;
             }
             // iOS order, right to left: battery, Wi-Fi, 5G, signal. 5G sits
             // to the right of the bars and uses the bold face like the system.
@@ -304,11 +304,11 @@ public final class BarRenderer {
                         ? cursor - 5.5f * u - labelW - 5.5f * u
                         : cursor - gap * u;
                 float cx = rightEdge - cw;
-                signalLeft = cx;
                 RectF signalRect = new RectF(cx, cy - 10f * u,
                         cx + cw, cy + 10f * u);
                 boolean signalDrawn = !avoided(signalRect, s);
                 if (signalDrawn) {
+                    signalLeft = cx;
                     if (dual) {
                         if (!SignalAssets.drawDual(c, cx, cy, u, st, fg)) {
                             drawCellular(c, cx, cy, u, fg, st);
@@ -323,7 +323,10 @@ public final class BarRenderer {
                     p.setTextAlign(Paint.Align.RIGHT);
                     if (!s.darkIcons) p.setShadowLayer(1.8f * u, 0f, 0.6f * u, 0x70000000);
                     float lr = cursor - 5.5f * u;
-                    c.drawText(label, lr, cy - (p.ascent() + p.descent()) / 2f, p);
+                    RectF labelRect = new RectF(lr - labelW, cy - 8f * u, lr, cy + 8f * u);
+                    if (!avoided(labelRect, s)) {
+                        c.drawText(label, lr, cy - (p.ascent() + p.descent()) / 2f, p);
+                    }
                     p.clearShadowLayer();
                 }
             }

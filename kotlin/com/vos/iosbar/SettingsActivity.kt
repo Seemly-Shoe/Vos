@@ -147,7 +147,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.07"
+private const val VERSION = "v4.08"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1332,6 +1332,7 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     var rotation by remember { mutableStateOf(Remote.flag("sys_rotation", false)) }
     var dnd by remember { mutableStateOf(Remote.flag("sys_dnd", false)) }
     var fastChargeIcon by remember { mutableStateOf(Remote.flag("fast_charge_icon", true)) }
+    var locArrow by remember { mutableStateOf(Remote.flag("sys_location", true)) }
 
     Group(colors = colors) {
         SwitchRow("仿 iOS 状态栏", "左边时钟、右边信号与电量；关掉立即回到系统原样", enabled, ready) { v ->
@@ -1372,6 +1373,10 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Group(title = "额外图标", colors = colors) {
+        SwitchRow("定位箭头", "有应用正在使用定位时显示在时间右侧", locArrow, ready && enabled) { v ->
+            if (Remote.put("sys_location", if (v) "1" else "0")) locArrow = v
+        }
+        Divider()
         SwitchRow("静音与振动", "静音时显示铃铛斜杠，振动时显示振动图标", mute, ready && enabled) { v ->
             if (Remote.put("sys_mute", if (v) "1" else "0")) mute = v
         }

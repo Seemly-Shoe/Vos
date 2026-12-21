@@ -34,6 +34,7 @@ final class IosBarView extends View {
     private float contentCenterY = 0f;
     private float timeX = 0f;
     private final android.graphics.RectF islandRect = new android.graphics.RectF();
+    private final android.graphics.RectF avoidRect = new android.graphics.RectF();
     private static volatile int sIslandL, sIslandT, sIslandR, sIslandB;
     private static volatile boolean sIslandActive;
 
@@ -192,7 +193,8 @@ final class IosBarView extends View {
         paint.setTextSize(17f * u);
         paint.setTextScaleX(1.046f);
         float tw = paint.measureText(state.time);
-        float arrow = state.locationActive ? (4f + 12.6f) * u : 0f;
+        float arrow = (state.locationActive && Conf.flag("sys_location", true))
+                ? (4f + 12.6f) * u : 0f;
         return timeX + tw + arrow + 3.5f * u;
     }
 
@@ -547,7 +549,15 @@ final class IosBarView extends View {
         }
         if (!keyguard) {
             updateIslandRect();
-            style.avoid = islandRect.isEmpty() ? null : islandRect;
+            if (islandRect.isEmpty()) {
+                style.avoid = null;
+            } else {
+                // 玻璃描边/光晕比触摸区略宽，左右各留 2u，别让信号贴着岛边露半截
+                float pad = 2f * u;
+                avoidRect.set(islandRect.left - pad, islandRect.top,
+                        islandRect.right + pad, islandRect.bottom);
+                style.avoid = avoidRect;
+            }
         } else {
             style.avoid = null;
         }

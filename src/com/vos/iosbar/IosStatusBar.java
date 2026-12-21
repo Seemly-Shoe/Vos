@@ -796,11 +796,19 @@ final class IosStatusBar {
                         try {
                             float w = (Float) chain.getArg(0);
                             float tx = (Float) chain.getArg(1);
-                            int sw = bar != null ? bar.getWidth() : 1080;
-                            int cx = sw / 2;
-                            int l = (int) (cx + tx - w / 2f);
-                            int r = (int) (cx + tx + w / 2f);
-                            IosBarView.setIslandScreenBounds(l, 0, r, 4000);
+                            // 这个回调给的是相对状态栏条中心的坐标；setIslandScreenBounds 要屏幕坐标。
+                            // 以前用 bar.getWidth()/2 当屏幕中心，而 bar 本身在屏幕上有左偏移（约 65px），
+                            // 存进去的是视图坐标，updateIslandRect 又减一次 rb[0]，禁区整体左移 65px：
+                            // 岛右侧 65px 成盲区，信号图标画进去被岛玻璃盖住，只露最右一列。
+                            IosBarView b = bar;
+                            if (b != null && b.getWidth() > 0) {
+                                int[] rb = new int[2];
+                                b.getLocationOnScreen(rb);
+                                float cx = rb[0] + b.getWidth() / 2f;
+                                int l = Math.round(cx + tx - w / 2f);
+                                int r = Math.round(cx + tx + w / 2f);
+                                IosBarView.setIslandScreenBounds(l, 0, r, 4000);
+                            }
                         } catch (Throwable ignored) {
                         }
                         return chain.proceed();

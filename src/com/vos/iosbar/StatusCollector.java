@@ -425,7 +425,7 @@ public final class StatusCollector {
         return -1;
     }
 
-    /** 30 分钟内没收到 off 的残留条目直接丢掉，避免箭头一直挂着。 */
+    /** 超过 90 秒没收到 on/off 的条目先向 AppOps 复核，确认不活跃才丢掉。 */
     private void pruneLocation() {
         synchronized (activeLocation) {
             if (activeLocation.isEmpty()) return;
@@ -435,12 +435,48 @@ public final class StatusCollector {
             while (it.hasNext()) {
                 java.util.Map.Entry<String, Long> e = it.next();
                 Long at = e.getValue();
-                if (at == null || now - at > 30L * 60L * 1000L) {
-                    it.remove();
-                    IslandGlass.always("loc prune " + e.getKey());
+                if (at == null || now - at > 90L * 1000L) {
+                    // vivo 的 AppOps 经常漏发 off（抖音等 App 每分钟左右发一次 on 却从不发 off），
+                    // 以前 30 分钟 TTL 会让箭头一直挂着；这里缩短到 90 秒，并先问一下当前是否真的活跃。
+                    if (stillUsingLocation(e.getKey())) {
+                        e.setValue(now);
+                    } else {
+                        it.remove();
+                        IslandGlass.always("loc prune " + e.getKey());
+                    }
                 }
             }
             st.locationActive = !activeLocation.isEmpty();
+        }
+    }
+
+    /** key = op:uid:pkg（op 自带冒号，所以从右往左拆）；isOpActive 不可用/抛错时按不活跃处理。 */
+    private boolean stillUsingLocation(String key) {
+        try {
+            int i = key.lastIndexOf(':');
+            if (i <= 0) return false;
+            String pkg = key.substring(i + 1);
+            int j = key.lastIndexOf(':', i - 1);
+            if (j <= 0) return false;
+            int uid = Integer.parseInt(key.substring(j + 1, i));
+            String op = key.substring(0, j);
+            AppOpsManager ao = appOps;
+            if (ao == null) return false;
+            try {
+                if (ao.isOpActive(op, uid, pkg)) return true;
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (ao.isOpActive(AppOpsManager.OPSTR_FINE_LOCATION, uid, pkg)) return true;
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (ao.isOpActive(AppOpsManager.OPSTR_COARSE_LOCATION, uid, pkg)) return true;
+            } catch (Throwable ignored) {
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
