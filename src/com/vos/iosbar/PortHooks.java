@@ -39,6 +39,8 @@ public final class PortHooks {
     private static final Map<ViewGroup, Slot> LEFT = new WeakHashMap<>();
     private static final Map<ViewGroup, Slot> RIGHT = new WeakHashMap<>();
     private static final Map<View, Float> HIDDEN = new WeakHashMap<>();
+    /** 自定义颜色的歌词 TextView 标记：IslandGlass 的文字反色要跳过这些视图。 */
+    static final Object CUSTOM_COLOR_TAG = new Object();
     /** 300–900 显式字重的 Typeface 缓存（key = 字重 + 是否斜体）。 */
     private static final Map<String, Typeface> TYPEFACES = new HashMap<>();
 
@@ -395,6 +397,16 @@ public final class PortHooks {
                 : (PortConfig.color() == 1 ? 0xFFD0D0D0 : 0xFFFFFFFF);
         if (tv.getCurrentTextColor() != color) {
             tv.setTextColor(color);
+        }
+        // 用户选了自定义颜色时，岛玻璃的「文字随背景反色」不能把这行文字再反一次色，
+        // 否则屏幕上看到的颜色和选的对不上（比如红被反成青）。打标记让 IslandGlass 跳过。
+        if (colorOverride != 0) {
+            if (tv.getTag() != CUSTOM_COLOR_TAG) {
+                tv.setTag(CUSTOM_COLOR_TAG);
+                IslandGlass.clearTextInvert(tv);
+            }
+        } else if (tv.getTag() == CUSTOM_COLOR_TAG) {
+            tv.setTag(null);
         }
         float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, sizeDp,
                 tv.getResources().getDisplayMetrics());

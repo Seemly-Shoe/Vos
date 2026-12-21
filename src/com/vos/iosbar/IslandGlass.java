@@ -49,7 +49,7 @@ final class IslandGlass {
     }
 
     /** 不管诊断开关，直接写一行（只用在一次性的结构 dump 上）。 */
-    static final String BUILD = "v4.10";
+    static final String BUILD = "v4.11";
 
     /** 两个落盘点：外部目录不行就写插件自己的外部私有目录。 */
     private static void writeLog(String line) {
@@ -867,6 +867,15 @@ final class IslandGlass {
     private static final java.util.WeakHashMap<android.view.View, Integer> INVERTED
             = new java.util.WeakHashMap<>();
 
+    /** 清除某个 View 上的反色硬件层（自定义歌词颜色时用）。 */
+    static void clearTextInvert(android.view.View v) {
+        try {
+            Integer old = INVERTED.remove(v);
+            if (old != null) v.setLayerType(old, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static boolean isDot(android.graphics.RectF r) {
         return r != null && !r.isEmpty() && r.height() < 104f && r.width() <= r.height() * 1.2f;
     }
@@ -1031,6 +1040,11 @@ final class IslandGlass {
     private static void scanText(android.view.View v, int d) {
         if (d > 16 || v.getVisibility() != android.view.View.VISIBLE) return;
         if (belongsToNotify(v)) return; // 通知岛卡片跳过反色
+        if (v.getTag() == PortHooks.CUSTOM_COLOR_TAG) {
+            // 用户自定义颜色的歌词文字：不要反色，否则屏幕上颜色和选的对不上
+            clearTextInvert(v);
+            return;
+        }
         String name = idName(v);
         if ("menu_media".equals(name) || "album_view".equals(name)) return; // 图标、专辑封面保持原色
         if (v instanceof android.widget.TextView || isProgress(v)
