@@ -675,14 +675,14 @@ public final class StatusCollector {
 
     private static String typeName(TelephonyDisplayInfo d) {
         if (d == null) return "";
-        switch (d.getOverrideNetworkType()) {
-            case TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED:
-                return "5G";
-            case TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA:
-                return "5G";
-            default:
-                break;
+        int o = d.getOverrideNetworkType();
+        if (o == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED
+                || o == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA_MMWAVE) {
+            // 只有确认驻在 NR 上才标 5GA；NSA 场景 networkType 可能仍是 LTE，保守退回 5G，
+            // 不把 4G 误标成 5GA（真机是否上报 NR_ADVANCED 等字段见 reports 未确认项）。
+            return d.getNetworkType() == TelephonyManager.NETWORK_TYPE_NR ? "5GA" : "5G";
         }
+        if (o == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA) return "5G";
         return mapType(d.getNetworkType());
     }
 

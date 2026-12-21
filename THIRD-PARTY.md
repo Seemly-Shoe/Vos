@@ -8,6 +8,8 @@
 | Origin-AtomicLyric（原子岛歌词移植） | GPL-3.0 | https://github.com/ENDDREAM-ZM/Origin-AtomicLyric 、https://github.com/ImCSG/Origin-AtomicLyric |
 | 原子岛通知（消息 / 取件码 / 通话 / 充电岛） | Apache-2.0（全文见 `licenses/Apache-2.0.txt`） | https://github.com/6I0IM77/originos-notify-island （fork 自 https://github.com/joelau0503/originos-notify-island） |
 | FucSuperX（原子岛玻璃方案参考） | GPL-3.0 | https://github.com/LuZe0y/FucSuperX |
+| HyperBar（歌词样式 / 歌词来源参考） | GPL-3.0 | https://github.com/linainailiao-dev/HyperBar |
+| OpenCC（繁简 / 异体映射，经 HyperBar） | Apache-2.0 | https://github.com/BYVoid/OpenCC |
 | libxposed API / Service | Apache-2.0 | https://github.com/libxposed/api |
 | Inter 字体 | SIL OFL 1.1（见 `assets/fonts/OFL.txt`） | https://github.com/rsms/inter |
 | Jetpack Compose / AndroidX / Kotlin | Apache-2.0 | Google / JetBrains |

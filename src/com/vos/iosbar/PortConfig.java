@@ -23,6 +23,13 @@ public final class PortConfig {
     public static final String KEY_ITALIC = "atomiclyric_italic";
     public static final String KEY_ANIM = "atomiclyric_anim";
     public static final String KEY_ANIM_SPEED = "atomiclyric_anim_speed";
+    public static final String KEY_ANIM_MODE = "atomiclyric_anim_mode";
+    public static final String KEY_SHOW_TRANS = "atomiclyric_show_trans";
+    public static final String KEY_WEIGHT_MAIN = "atomiclyric_weight_main";
+    public static final String KEY_WEIGHT_SUB = "atomiclyric_weight_sub";
+    public static final String KEY_COLOR_MAIN = "atomiclyric_color_main";
+    public static final String KEY_COLOR_UNSUNG = "atomiclyric_color_unsung";
+    public static final String KEY_COLOR_TRANS = "atomiclyric_color_trans";
     public static final String KEY_SPEED = "atomiclyric_scroll_speed";
     public static final String KEY_DELAY = "atomiclyric_scroll_delay";
     public static final String KEY_LOOP = "atomiclyric_scroll_loop";
@@ -32,6 +39,17 @@ public final class PortConfig {
     public static final String KEY_RIGHT_INSET = "atomiclyric_right_inset";
     public static final String KEY_FADE_EDGE = "atomiclyric_fade_edge";
     public static final String KEY_FADE_LEN = "atomiclyric_fade_len";
+
+    /** 切换动画扩展枚举（island_tpl_anim_mode）：0 = 跟随旧 island_tpl_anim，其余见 ANIM_*。 */
+    public static final int ANIM_LEGACY = 0;
+    public static final int ANIM_NONE = 1;
+    public static final int ANIM_CROSS_FADE = 2;
+    public static final int ANIM_SLIDE_UP = 3;
+    public static final int ANIM_SLIDE_DOWN = 4;
+    public static final int ANIM_SLIDE_LEFT = 5;
+    public static final int ANIM_SPRING_SCALE = 6;
+    public static final int ANIM_STAGGER = 7;
+    public static final int ANIM_FOCUS = 8;
 
     private PortConfig() {
     }
@@ -294,6 +312,63 @@ public final class PortConfig {
 
     public static int anim() {
         return getInt(KEY_ANIM, 1);
+    }
+
+    /** 歌词切换动画扩展：0 = 跟随旧 anim()，1..8 = 新枚举；未知值退回 0。 */
+    public static int animMode() {
+        int v = getInt(KEY_ANIM_MODE, ANIM_LEGACY);
+        if (v < ANIM_LEGACY || v > ANIM_FOCUS) {
+            return ANIM_LEGACY;
+        }
+        return v;
+    }
+
+    /** 双语翻译显示：默认关；关 = 完全维持旧的「下一句」逻辑。 */
+    public static boolean showTrans() {
+        return getInt(KEY_SHOW_TRANS, 0) == 1;
+    }
+
+    /** 主歌词字重：0 = 跟随旧 weight() 设置；300–900 = 显式覆盖。 */
+    public static int weightMain() {
+        int v = getInt(KEY_WEIGHT_MAIN, 0);
+        if (v <= 0) {
+            return 0;
+        }
+        return clampWeight(v);
+    }
+
+    /** 翻译行字重：300–900，默认 400。 */
+    public static int weightSub() {
+        int v = getInt(KEY_WEIGHT_SUB, 400);
+        if (v <= 0) {
+            return 400;
+        }
+        return clampWeight(v);
+    }
+
+    private static int clampWeight(int v) {
+        if (v < 300) {
+            return 300;
+        }
+        if (v > 900) {
+            return 900;
+        }
+        return v;
+    }
+
+    /** 已唱/当前句主色，ARGB int；0 = 自动沿用旧颜色逻辑。 */
+    public static int colorMain() {
+        return getInt(KEY_COLOR_MAIN, 0);
+    }
+
+    /** 未唱/下一句颜色，ARGB int；0 = 自动沿用旧颜色逻辑。 */
+    public static int colorUnsung() {
+        return getInt(KEY_COLOR_UNSUNG, 0);
+    }
+
+    /** 翻译行颜色，ARGB int；0 = 自动沿用旧颜色逻辑。 */
+    public static int colorTrans() {
+        return getInt(KEY_COLOR_TRANS, 0);
     }
 
     public static int speed() {

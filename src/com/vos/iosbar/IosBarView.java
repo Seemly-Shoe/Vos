@@ -298,17 +298,49 @@ final class IosBarView extends View {
     };
 
     private int fastPoll;
+    /** 下次可见时要补一次全量 refresh（不可见期间已跳过刷新）。 */
+    private volatile boolean fullRefreshOnShow = true;
+
+    private void syncNetType() {
+        boolean nt = Conf.flag("nettype", true);
+        if (nt != netType) {
+            netType = nt;
+            invalidate();
+        }
+    }
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             boolean sec = Conf.flag("clock_seconds", false);
             if (collector != null) {
-                if (sec && (++fastPoll % 4) != 0) collector.tickTime();
-                else collector.refresh();
+                if (getVisibility() != VISIBLE) {
+                    // 总开关关 / 熄屏 / 锁屏时整条栏是 GONE：跳过每秒全量 refresh 与读配置，
+                    // 但保留定时器，恢复可见时立刻补一次（见 onVisibilityChanged）。
+                    fullRefreshOnShow = true;
+                } else {
+                    syncNetType();
+                    if (fullRefreshOnShow) {
+                        fullRefreshOnShow = false;
+                        collector.refresh();
+                    } else if (sec && (++fastPoll % 4) != 0) {
+                        collector.tickTime();
+                    } else {
+                        collector.refresh();
+                    }
+                }
             }
             postDelayed(this, sec ? 250 : 1000);
         }
     };
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility == VISIBLE && collector != null) {
+            // 立刻补一次 tick（其中会执行全量 refresh），不等下一个 1s 周期。
+            removeCallbacks(tick);
+            post(tick);
+        }
+    }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();

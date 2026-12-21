@@ -40,6 +40,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -147,7 +148,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.09"
+private const val VERSION = "v4.10"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1321,6 +1322,7 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     var enabled by remember { mutableStateOf(Remote.flag("enabled", true)) }
     var noShadow by remember { mutableStateOf(Remote.flag("clock_no_shadow", true)) }
     var clockSec by remember { mutableStateOf(Remote.flag("clock_seconds", false)) }
+    var netType by remember(ready) { mutableStateOf(Remote.flag("nettype", true)) }
     var battWeight by remember { mutableIntStateOf(Remote.number("battery_weight", 0, 0, 900)) }
     var battPos by remember {
         mutableFloatStateOf(if (battWeight in 100..900) battWeight.toFloat() else 700f)
@@ -1347,6 +1349,10 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             if (Remote.put("clock_seconds", if (v) "1" else "0")) clockSec = v
         }
         Divider()
+        SwitchRow("网络标", "在信号格右侧显示 5G / 4G 等制式；关掉后信号格贴回电池", netType, ready && enabled) { v ->
+            if (Remote.put("nettype", if (v) "1" else "0")) netType = v
+        }
+        Divider()
         SliderBlock(
             title = "电池字重",
             valueText = if (battWeight == 0) "跟随时钟" else "${battPos.roundToInt()}",
@@ -1371,6 +1377,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             if (Remote.put("fast_charge_icon", if (v) "1" else "0")) fastChargeIcon = v
         }
     }
+
+    NetLabelGroup(colors = colors, ready = ready, enabled = ready && enabled && netType)
 
     Group(title = "额外图标", colors = colors) {
         SwitchRow("定位箭头", "有应用正在使用定位时显示在时间右侧", locArrow, ready && enabled) { v ->
@@ -1403,8 +1411,164 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Footer(
-        text = "系统原来的通知图标、定位箭头等仍会显示在左侧，不会被替换。点滑块右边的数值恢复默认。",
+        text = "系统原来的通知图标、定位箭头等仍会显示在左侧，不会被替换。点滑块右边的数值恢复默认。自定义网络标文字只替换显示，不改变系统网络识别。",
         color = colors.summary,
+    )
+}
+
+// ---------- 网络标自定义文字 ----------
+
+private data class NetLabelSpec(val id: String, val title: String, val hint: String)
+
+private val NET_LABEL_SPECS = listOf(
+    NetLabelSpec("5ga", "5GA 显示文字", "默认 5GA（含 5G-A）"),
+    NetLabelSpec("5g", "5G 显示文字", "默认 5G（含 5G+）"),
+    NetLabelSpec("4g", "4G 显示文字", "默认 4G（含 4G+）"),
+)
+
+/** 输入时清洗：去换行 / 控制符，最多 12 个字符（与 NetLabel.clean 的上限一致）。 */
+private fun cleanNetLabelInput(raw: String): String {
+    val sb = StringBuilder()
+    for (ch in raw) {
+        if (Character.isISOControl(ch)) continue
+        if (sb.length >= 12) break
+        sb.append(ch)
+    }
+    return sb.toString()
+}
+
+private fun cleanNetLabel(raw: String): String = cleanNetLabelInput(raw).trim().take(12)
+
+@Composable
+private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boolean) {
+    var values by remember(ready) {
+        mutableStateOf(NET_LABEL_SPECS.associate { it.id to Remote.get("net_label_${it.id}", "") })
+    }
+    var editingId by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
+
+    Group(title = "网络标文字", colors = colors) {
+        NET_LABEL_SPECS.forEach { spec ->
+            val current = values[spec.id].orEmpty()
+            LinkRow(
+                title = spec.title,
+                summary = if (current.isEmpty()) spec.hint else "当前：$current",
+                enabled = enabled,
+                onClick = {
+                    if (editingId == spec.id) {
+                        editingId = ""
+                    } else {
+                        editingId = spec.id
+                        draft = current
+                    }
+                },
+            )
+            if (editingId == spec.id) {
+                NetLabelEditor(
+                    colors = colors,
+                    placeholder = spec.hint,
+                    draft = draft,
+                    enabled = enabled,
+                    onDraftChange = { draft = cleanNetLabelInput(it) },
+                    onReset = {
+                        if (Remote.put("net_label_${spec.id}", "")) {
+                            values = values + (spec.id to "")
+                        }
+                        editingId = ""
+                    },
+                    onCancel = { editingId = "" },
+                    onSave = {
+                        val v = cleanNetLabel(draft)
+                        if (Remote.put("net_label_${spec.id}", v)) {
+                            values = values + (spec.id to v)
+                        }
+                        editingId = ""
+                    },
+                )
+            }
+            Divider()
+        }
+        LinkRow(
+            title = "恢复默认文字",
+            summary = "清空 5GA / 5G / 4G 三项自定义，回到系统识别的文字",
+            enabled = enabled && values.values.any { it.isNotEmpty() },
+            onClick = {
+                var ok = true
+                NET_LABEL_SPECS.forEach { spec ->
+                    if (!Remote.put("net_label_${spec.id}", "")) ok = false
+                }
+                if (ok) {
+                    values = NET_LABEL_SPECS.associate { it.id to "" }
+                    editingId = ""
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun NetLabelEditor(
+    colors: CouiPageColors,
+    placeholder: String,
+    draft: String,
+    enabled: Boolean,
+    onDraftChange: (String) -> Unit,
+    onReset: () -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = CouiPageDefaults.rowPadding)
+            .padding(bottom = CouiPageDefaults.contentPadding),
+    ) {
+        // 复用「选择应用」搜索框那套 foundation BasicTextField，不用没验证过的 COUI 输入组件
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.title.copy(alpha = 0.06f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (draft.isEmpty()) {
+                Text(text = placeholder, kind = CouiTextKind.ItemSummary, color = colors.summary)
+            }
+            BasicTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                enabled = enabled,
+                singleLine = true,
+                textStyle = TextStyle(color = colors.title, fontSize = 15.sp),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            NetLabelAction("恢复默认", colors.summary, enabled, onReset)
+            NetLabelAction("取消", colors.summary, enabled, onCancel)
+            NetLabelAction("保存", colors.accent, enabled, onSave)
+        }
+    }
+}
+
+@Composable
+private fun NetLabelAction(text: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
+    val dark = CouiTheme.isDark
+    val source = remember { MutableInteractionSource() }
+    Text(
+        text = text,
+        kind = CouiTextKind.ItemTitle,
+        color = if (enabled) color else CouiPageDefaults.themeColors().disabled,
+        modifier = Modifier
+            .couiButtonFeedback(dark, source, enabled, list = true)
+            .clickable(source, null, enabled, role = Role.Button) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     )
 }
 
@@ -1530,6 +1694,219 @@ private fun IslandDetail(colors: CouiPageColors, ready: Boolean) {
 
 // ---------- 歌词 ----------
 
+/** 歌词切换动画扩展枚举（island_tpl_anim_mode），顺序与 PortConfig.ANIM_* 一致。 */
+private val LYRIC_ANIM_MODES: List<Pair<Int, String>> = listOf(
+    0 to "跟随旧设置",
+    1 to "无动画",
+    2 to "柔和渐变",
+    3 to "上滑交叉",
+    4 to "下滑落入",
+    5 to "横向推入",
+    6 to "弹性微缩回弹",
+    7 to "双语错峰上浮",
+    8 to "柔光聚焦",
+)
+
+private val LYRIC_SWATCHES: List<Int> = listOf(
+    0xFFFFFFFF.toInt(),
+    0xFFD0D0D0.toInt(),
+    0xFFFF5367.toInt(),
+    0xFFFF902E.toInt(),
+    0xFFFFD44F.toInt(),
+    0xFF1AC58F.toInt(),
+    0xFF3176EE.toInt(),
+    0xFF9457ED.toInt(),
+)
+
+private fun weightLabel(w: Int): String = when (w) {
+    300 -> "300 · 细"
+    400 -> "400 · 常规"
+    500 -> "500 · 中等"
+    600 -> "600 · 半粗"
+    700 -> "700 · 粗体"
+    800 -> "800 · 特粗"
+    900 -> "900 · 极粗"
+    else -> w.toString()
+}
+
+private fun hexColor(argb: Int): String = "#%06X".format(argb and 0xFFFFFF)
+
+/** 读 ARGB 配置：设置页写十进制有符号 int，也兼容 "#RRGGBB" / "#AARRGGBB"。 */
+private fun readArgbPref(key: String): Int {
+    val raw = Remote.get(key, "0").trim()
+    if (raw.isEmpty()) return 0
+    return try {
+        if (raw.startsWith("#")) {
+            val h = raw.substring(1)
+            when (h.length) {
+                6 -> (0xFF000000L or h.toLong(16)).toInt()
+                8 -> h.toLong(16).toInt()
+                else -> 0
+            }
+        } else {
+            raw.toInt()
+        }
+    } catch (t: Throwable) {
+        0
+    }
+}
+
+/** 只保留 HEX 输入允许的字符（# 最多一个且在最前，最多 7 位）。 */
+private fun filterHexInput(raw: String): String {
+    val sb = StringBuilder()
+    for (ch in raw.trim()) {
+        if (ch == '#' && sb.isEmpty()) {
+            sb.append(ch)
+        } else if (ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F') {
+            if (sb.length < 7) sb.append(ch)
+        }
+        if (sb.length >= 7) break
+    }
+    return sb.toString()
+}
+
+/** 解析 6 位 RRGGBB（可带 #），返回不透明 ARGB；不合法返回 null。 */
+private fun parseRgbHex(raw: String): Int? {
+    val h = raw.trim().removePrefix("#")
+    if (h.length != 6) return null
+    for (ch in h) {
+        if (!(ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F')) return null
+    }
+    return try {
+        (0xFF000000L or h.toLong(16)).toInt()
+    } catch (t: Throwable) {
+        null
+    }
+}
+
+/** 颜色行：显示当前色块与「自动/#RRGGBB」，点击展开简易色板 + HEX 输入。 */
+@Composable
+private fun LyricColorSection(
+    colors: CouiPageColors,
+    title: String,
+    summary: String,
+    value: Int,
+    enabled: Boolean,
+    editing: Boolean,
+    onEditingChange: (Boolean) -> Unit,
+    onChange: (Int) -> Unit,
+) {
+    RowScaffold(
+        title = title,
+        summary = summary,
+        enabled = enabled,
+        onClick = { onEditingChange(!editing) },
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = 16.dp)
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(if (value == 0) Color(0xFFB0B0B0) else Color(value)),
+        )
+        RowValue(if (value == 0) "自动" else hexColor(value), enabled)
+        RowChevron(enabled)
+    }
+    if (editing) {
+        LyricColorEditor(colors, value, enabled, onChange)
+    }
+}
+
+/** 简易色板 + HEX 输入：用已验证的 foundation BasicTextField，不引入未验证的 COUI 输入组件。 */
+@Composable
+private fun LyricColorEditor(
+    colors: CouiPageColors,
+    value: Int,
+    enabled: Boolean,
+    onChange: (Int) -> Unit,
+) {
+    var hex by remember(value) {
+        mutableStateOf(if (value == 0) "" else hexColor(value))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = CouiPageDefaults.rowPadding)
+            .padding(top = 4.dp, bottom = 12.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            for (c in LYRIC_SWATCHES) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 3.dp)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(c))
+                        .clickable(enabled = enabled) {
+                            hex = hexColor(c)
+                            onChange(c)
+                        },
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "HEX", kind = CouiTextKind.ItemSummary, color = colors.summary)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.title.copy(alpha = 0.06f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (hex.isEmpty()) {
+                    Text(text = "留空 = 自动", kind = CouiTextKind.ItemSummary, color = colors.summary)
+                }
+                BasicTextField(
+                    value = hex,
+                    onValueChange = { raw ->
+                        val next = filterHexInput(raw)
+                        if (next != hex) {
+                            hex = next
+                            if (next.isEmpty()) {
+                                onChange(0)
+                            } else {
+                                parseRgbHex(next)?.let(onChange)
+                            }
+                        }
+                    },
+                    enabled = enabled,
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.title, fontSize = 15.sp),
+                    cursorBrush = SolidColor(colors.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "恢复默认",
+                kind = CouiTextKind.ItemSummary,
+                color = if (enabled) colors.accent else colors.disabled,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = enabled) {
+                        hex = ""
+                        onChange(0)
+                    }
+                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                    .semantics { contentDescription = "恢复默认颜色" },
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = if (value == 0) "自动" else hexColor(value),
+                kind = CouiTextKind.ItemSummary,
+                color = colors.summary,
+            )
+        }
+    }
+}
+
 @Composable
 private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
     var lyricOn by remember { mutableStateOf(Remote.flag("island_lyric_on", true)) }
@@ -1548,6 +1925,14 @@ private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
     var tplWeight by remember { mutableIntStateOf(Remote.number("island_tpl_weight", 1, 0, 2)) }
     var tplScroll by remember { mutableStateOf(Remote.flag("island_tpl_scroll", false)) }
     var tplAnim by remember { mutableIntStateOf(Remote.number("island_tpl_anim", 1, 0, 2)) }
+    var tplShowTrans by remember { mutableStateOf(Remote.flag("island_tpl_show_trans", false)) }
+    var tplAnimMode by remember { mutableIntStateOf(Remote.number("island_tpl_anim_mode", 0, 0, 8)) }
+    var tplWeightMain by remember { mutableIntStateOf(Remote.number("island_tpl_weight_main", 0, 0, 900)) }
+    var tplWeightSub by remember { mutableIntStateOf(Remote.number("island_tpl_weight_sub", 400, 300, 900)) }
+    var colorMain by remember { mutableIntStateOf(readArgbPref("island_tpl_color_main")) }
+    var colorUnsung by remember { mutableIntStateOf(readArgbPref("island_tpl_color_unsung")) }
+    var colorTrans by remember { mutableIntStateOf(readArgbPref("island_tpl_color_trans")) }
+    var colorEditing by remember { mutableStateOf("") }
 
     Group(colors = colors) {
         SwitchRow("歌词", "关掉后不再取歌词，岛里恢复系统原样", lyricOn, ready) { v ->
@@ -1578,6 +1963,15 @@ private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         SwitchRow("显示下一句歌词", "关闭后只显示当前一句歌词", tplNext, ready && lyricOn) { v ->
             if (Remote.put("island_tpl_next", if (v) "1" else "0")) tplNext = v
+        }
+        Divider()
+        SwitchRow(
+            "显示翻译歌词",
+            "有当前句翻译时，下方一行改为翻译（优先于下一句歌词）",
+            tplShowTrans,
+            ready && lyricOn,
+        ) { v ->
+            if (Remote.put("island_tpl_show_trans", if (v) "1" else "0")) tplShowTrans = v
         }
         Divider()
         SwitchRow("音乐波形", "岛里的波形跟着显示", tplWave, ready && lyricOn) { v ->
@@ -1656,6 +2050,72 @@ private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
             ),
             enabled = ready && lyricOn,
         ) { v -> if (Remote.put("island_tpl_weight", v.toString())) tplWeight = v }
+        Divider()
+        PickerRow(
+            title = "主歌词字重",
+            summary = "选「跟随旧字重」时由上面的字重决定",
+            valueText = if (tplWeightMain <= 0) "跟随旧字重设置" else weightLabel(tplWeightMain),
+            items = listOf(
+                CouiMenuItem(value = 0, text = "跟随旧字重设置", selected = tplWeightMain <= 0),
+            ) + (300..900 step 100).map { w ->
+                CouiMenuItem(value = w, text = weightLabel(w), selected = tplWeightMain == w)
+            },
+            enabled = ready && lyricOn,
+        ) { v -> if (Remote.put("island_tpl_weight_main", v.toString())) tplWeightMain = v }
+        Divider()
+        PickerRow(
+            title = "翻译字重",
+            summary = "双语翻译行的字重",
+            valueText = weightLabel(tplWeightSub),
+            items = (300..900 step 100).map { w ->
+                CouiMenuItem(value = w, text = weightLabel(w), selected = tplWeightSub == w)
+            },
+            enabled = ready && lyricOn,
+        ) { v -> if (Remote.put("island_tpl_weight_sub", v.toString())) tplWeightSub = v }
+    }
+
+    Group(title = "歌词颜色", colors = colors) {
+        LyricColorSection(
+            colors = colors,
+            title = "已唱歌词",
+            summary = "当前句的颜色",
+            value = colorMain,
+            enabled = ready && lyricOn,
+            editing = colorEditing == "main",
+            onEditingChange = { colorEditing = if (it) "main" else "" },
+            onChange = { v ->
+                colorMain = v
+                Remote.put("island_tpl_color_main", v.toString())
+            },
+        )
+        Divider()
+        LyricColorSection(
+            colors = colors,
+            title = "未唱歌词",
+            summary = "下一句 / 未唱的颜色",
+            value = colorUnsung,
+            enabled = ready && lyricOn,
+            editing = colorEditing == "unsung",
+            onEditingChange = { colorEditing = if (it) "unsung" else "" },
+            onChange = { v ->
+                colorUnsung = v
+                Remote.put("island_tpl_color_unsung", v.toString())
+            },
+        )
+        Divider()
+        LyricColorSection(
+            colors = colors,
+            title = "翻译歌词",
+            summary = "双语翻译行的颜色",
+            value = colorTrans,
+            enabled = ready && lyricOn,
+            editing = colorEditing == "trans",
+            onEditingChange = { colorEditing = if (it) "trans" else "" },
+            onChange = { v ->
+                colorTrans = v
+                Remote.put("island_tpl_color_trans", v.toString())
+            },
+        )
     }
 
     Group(title = "动画", colors = colors) {
@@ -1665,14 +2125,27 @@ private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         PickerRow(
             title = "歌词切换动画",
-            valueText = when (tplAnim) { 0 -> "无动效"; 2 -> "舒适"; else -> "高效" },
-            items = listOf(
-                CouiMenuItem(value = 0, text = "无动效", selected = tplAnim == 0),
-                CouiMenuItem(value = 1, text = "高效", selected = tplAnim == 1),
-                CouiMenuItem(value = 2, text = "舒适", selected = tplAnim == 2),
-            ),
+            summary = "只含 TextView 能做的轻动画，3D 与无限滚屏不支持",
+            valueText = LYRIC_ANIM_MODES.firstOrNull { it.first == tplAnimMode }?.second ?: "跟随旧设置",
+            items = LYRIC_ANIM_MODES.map { (mode, label) ->
+                CouiMenuItem(value = mode, text = label, selected = tplAnimMode == mode)
+            },
             enabled = ready && lyricOn,
-        ) { v -> if (Remote.put("island_tpl_anim", v.toString())) tplAnim = v }
+        ) { v -> if (Remote.put("island_tpl_anim_mode", v.toString())) tplAnimMode = v }
+        if (tplAnimMode == 0) {
+            Divider()
+            PickerRow(
+                title = "旧切换动画",
+                summary = "上面的动画选「跟随旧设置」时生效",
+                valueText = when (tplAnim) { 0 -> "无动效"; 2 -> "舒适"; else -> "高效" },
+                items = listOf(
+                    CouiMenuItem(value = 0, text = "无动效", selected = tplAnim == 0),
+                    CouiMenuItem(value = 1, text = "高效", selected = tplAnim == 1),
+                    CouiMenuItem(value = 2, text = "舒适", selected = tplAnim == 2),
+                ),
+                enabled = ready && lyricOn,
+            ) { v -> if (Remote.put("island_tpl_anim", v.toString())) tplAnim = v }
+        }
     }
 
     Footer(text = "点击右边数值恢复默认", color = colors.summary)
@@ -1812,14 +2285,18 @@ private fun LicensesPage(colors: CouiPageColors) {
     Group(title = "移植与参考实现", colors = colors) {
         InfoRow("原子岛通知（消息 / 取件码 / 通话 / 充电岛）", "joelau0503 · 6I0IM77")
         Divider()
+        InfoRow("HyperBar（歌词样式 / 来源增强参考）", "linainailiao-dev")
+        Divider()
         InfoRow("Origin-AtomicLyric（歌词模块移植）", "ENDDREAM-ZM")
         Divider()
         InfoRow("FucSuperX（原子岛玻璃方案）", "LuZe0y")
+        Divider()
+        InfoRow("OpenCC（繁简/异体映射）", "BYVoid")
     }
 
     Footer(
-        text = "COUI-Kit 以 MPL-2.0 授权；FucSuperX 与 Origin-AtomicLyric 以 GPL-3.0 授权；Inter 以 SIL OFL 1.1 授权；"
-            + "SF Pro Text 版权归 Apple Inc.，仅供个人测试，不可商用再分发。其余组件均为 Apache-2.0；著作权归各自作者。",
+        text = "COUI-Kit 以 MPL-2.0 授权；FucSuperX、Origin-AtomicLyric 与 HyperBar 以 GPL-3.0 授权；Inter 以 SIL OFL 1.1 授权；"
+            + "OpenCC 以 Apache-2.0 授权；SF Pro Text 版权归 Apple Inc.，仅供个人测试，不可商用再分发。其余组件均为 Apache-2.0；著作权归各自作者。",
         color = colors.summary,
     )
 }

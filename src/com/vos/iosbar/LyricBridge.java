@@ -39,6 +39,10 @@ final class LyricBridge {
     private static String lastLrcKey = "";
     private static String lastArtKey = "";
     private static String lastLrc = "";
+    // 上次真正写进偏好里的值：值没变就不再 commit()，避免 250ms 轮询造成写放大。
+    private static String lastMetaWritten;
+    private static String lastBridgeWritten;
+    private static final MediaSessionPick sessionPick = new MediaSessionPick();
 
     private LyricBridge() {}
 
@@ -75,17 +79,9 @@ final class LyricBridge {
                     (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
             if (msm == null) return;
             List<MediaController> list = msm.getActiveSessions(null);
-            MediaController best = null;
-            for (MediaController m : list) {
-                PlaybackState s = m.getPlaybackState();
-                if (s != null && s.getState() == PlaybackState.STATE_PLAYING) {
-                    best = m;
-                    break;
-                }
-                if (best == null) best = m;
-            }
+            MediaController best = sessionPick.pick(list);
             if (best == null) {
-                Conf.put(KEY, "");
+                if (!"".equals(lastMetaWritten) && Conf.put(KEY, "")) lastMetaWritten = "";
                 return;
             }
             MediaMetadata md = best.getMetadata();
@@ -97,6 +93,9 @@ final class LyricBridge {
             // mediaId / 包名：island 进程读不到媒体会话，换歌判定靠这里带过去
             String mediaId = nz(md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID));
             String pkg = nz(best.getPackageName());
+            long duration = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
+            String album = nz(md.getString(MediaMetadata.METADATA_KEY_ALBUM));
+            long queueId = st == null ? -1L : st.getActiveQueueItemId();
             long pos = st == null ? 0 : st.getPosition();
             playingNow = st != null && st.getState() == PlaybackState.STATE_PLAYING;
             boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
@@ -116,10 +115,16 @@ final class LyricBridge {
             if (prefDue) {
                 lastPrefPut = SystemClock.uptimeMillis();
                 lastPrefTitle = title;
+                String meta = title + "\u0001" + artist + "\u0001" + pos + "\u0001" + (playing ? 1 : 0)
+                        + "\u0001" + mediaId + "\u0001" + pkg + "\u0001" + duration + "\u0001" + album
+                        + "\u0001" + queueId;
+                if (!meta.equals(lastMetaWritten) && Conf.put(KEY, meta)) {
+                    lastMetaWritten = meta;
+                }
             }
-            if (prefDue) Conf.put(KEY, title + "\u0001" + artist + "\u0001" + pos + "\u0001" + (playing ? 1 : 0)
-                    + "\u0001" + mediaId + "\u0001" + pkg);
-            Conf.put("lyric_bridge", "1");
+            if (!"1".equals(lastBridgeWritten) && Conf.put("lyric_bridge", "1")) {
+                lastBridgeWritten = "1";
+            }
             String lrc = lyricOf(md);
             if (!title.equals(lastLrcKey) || !lrc.equals(lastLrc)) {
                 lastLrcKey = title;
@@ -135,6 +140,9 @@ final class LyricBridge {
             i.putExtra("pos", pos);
             i.putExtra("at", SystemClock.elapsedRealtime());
             i.putExtra("playing", playing);
+            i.putExtra("duration", duration);
+            i.putExtra("album", album);
+            i.putExtra("queueId", queueId);
             try {
                 if (!title.equals(lastArtKey)) {
                     android.graphics.Bitmap art = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);

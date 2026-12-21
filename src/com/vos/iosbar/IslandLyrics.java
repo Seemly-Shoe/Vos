@@ -15,8 +15,18 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * 原子岛歌词：从系统媒体会话取歌名 / 歌手 / 播放位置，
@@ -26,8 +36,25 @@ final class IslandLyrics {
     private static final String TAG = "VosLyric";
     static volatile boolean on = Conf.flag("island_lyric_on", true);
 
-    private static final HashMap<String, String> LRC_CACHE = new HashMap<>();
-    private static String key = "";
+    /** 缓存主 LRC + 翻译 LRC + 来源；k = 歌名|歌手。 */
+    private static final ConcurrentHashMap<String, LyricDoc> LRC_CACHE = new ConcurrentHashMap<>();
+    private static final class LyricDoc {
+        final String lrc;
+        final String trans;
+        final String source;
+
+        LyricDoc(String lrc, String trans, String source) {
+            this.lrc = lrc;
+            this.trans = trans;
+            this.source = source;
+        }
+    }
+    /** 与 texts 一一对应的翻译行（"" = 该句没有翻译）。 */
+    private static String[] transTexts = new String[0];
+    private static long[] endTimes = new long[0];
+    private static long[] singEnds = new long[0];
+    static volatile String rawTrans = "";
+    private static volatile String key = "";
     private static long[] times = new long[0];
     private static String[] texts = new String[0];
     /** 逐字时间轴：每句每个词的开始时间 / 该词结束时的字数（没有就空） */
@@ -41,6 +68,9 @@ final class IslandLyrics {
     private static volatile String bTitle = "", bArtist = "";
     /** 桥带来的 mediaId / 包名；没有就为空，换歌判定退回标题。 */
     private static volatile String bId = "", bPkg = "";
+    private static volatile String bAlbum = "";
+    private static volatile long bDuration;
+    private static volatile long bQueueId = -1L;
     private static volatile boolean bPlaying;
     private static volatile long bPos;
     private static volatile long bPosAt;
@@ -55,6 +85,17 @@ final class IslandLyrics {
     private static String lastId = "";
     private static String taPending = "";
     private static long taPendingAt;
+    /** 上一次认定的曲目字段，用于 TrackIdentity 补齐合并与 queueId / 重播判定。 */
+    private static String lastTitle = "", lastArtist = "", lastAlbum = "", lastPkg = "";
+    private static long lastDuration;
+    private static long lastQueueId = -1L;
+    /** 上一次显示位置（换歌时给旧尾隔离用）与重播回退判定用。 */
+    private static long lastKnownPos = -1L;
+    private static volatile String exhaustedKey = "";
+    private static final PlaybackClock clock = new PlaybackClock();
+    private static final MediaSessionPick sessionPick = new MediaSessionPick();
+    private static PortLrc cachedLrc;
+    private static String cachedLrcRaw = "", cachedLrcTrans = "";
     /** 当前歌词的全部行（去空白），用来识别"标题其实是歌词行"。 */
     private static java.util.HashSet<String> lineSet = new java.util.HashSet<>();
 
@@ -70,6 +111,10 @@ final class IslandLyrics {
                     String mpkg = i.getStringExtra("pkg");
                     bId = mid == null ? "" : mid;
                     bPkg = mpkg == null ? "" : mpkg;
+                    String malb = i.getStringExtra("album");
+                    bAlbum = malb == null ? "" : malb;
+                    bDuration = i.getLongExtra("duration", 0L);
+                    bQueueId = i.getLongExtra("queueId", -1L);
                     bPlaying = i.getBooleanExtra("playing", false);
                     bPos = i.getLongExtra("pos", 0);
                     bPosAt = i.getLongExtra("at", android.os.SystemClock.elapsedRealtime());
@@ -155,6 +200,8 @@ final class IslandLyrics {
     static volatile String rawLrc = "";
     static volatile String titleText = "", artistText = "", nextText = "";
     static volatile String bLine = "", bNext = "";
+    /** 当前句 / 下一句的翻译（双语歌词；空 = 没有翻译）。 */
+    static volatile String lineTrans = "", nextTrans = "";
     static volatile float ratioText = -1f;
 
     static String currentLine() {
@@ -186,6 +233,9 @@ final class IslandLyrics {
             String artist = "";
             String id = "";
             String pkg = "";
+            long durMs = 0L;
+            String album = "";
+            long queueId = -1L;
             boolean isPlaying = true;
             long basePos = 0L;
             boolean fresh = bAt > 0 && android.os.SystemClock.elapsedRealtime() - bAt < 3000;
@@ -194,6 +244,9 @@ final class IslandLyrics {
                 artist = bArtist == null ? "" : bArtist;
                 id = bId == null ? "" : bId;
                 pkg = bPkg == null ? "" : bPkg;
+                durMs = bDuration;
+                album = bAlbum == null ? "" : bAlbum;
+                queueId = bQueueId;
                 isPlaying = bPlaying;
                 // 广播是 250ms 一次，按到达时间补上间隔，歌词才不会慢半拍；暂停时位置是冻结的，不补
                 long lag = android.os.SystemClock.elapsedRealtime() - bPosAt;
@@ -210,15 +263,32 @@ final class IslandLyrics {
                     }
                     id = str(m2.getString(MediaMetadata.METADATA_KEY_MEDIA_ID));
                     pkg = str(direct.getPackageName());
+                    durMs = m2.getLong(MediaMetadata.METADATA_KEY_DURATION);
+                    album = str(m2.getString(MediaMetadata.METADATA_KEY_ALBUM));
                     basePos = position(direct);
                     PlaybackState ds = direct.getPlaybackState();
                     isPlaying = ds != null && ds.getState() == PlaybackState.STATE_PLAYING;
+                    queueId = ds == null ? -1L : ds.getActiveQueueItemId();
                 }
             }
             String bridge = Conf.get(LyricBridge.KEY, "");
             if (title.isEmpty() && !bridge.isEmpty()) {
                 String[] f = bridge.split("\u0001");
                 if (f.length >= 3) {
+                    // 新格式在旧 6 段后追加 duration / album / queueId，旧格式仍按 f.length 判断兼容
+                    if (f.length >= 7) {
+                        try {
+                            durMs = Long.parseLong(f[6].trim());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (f.length >= 8) album = f[7].trim();
+                    if (f.length >= 9) {
+                        try {
+                            queueId = Long.parseLong(f[8].trim());
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     title = f[0].trim();
                     artist = f[1].trim();
                     try {
@@ -257,14 +327,19 @@ final class IslandLyrics {
                 if (artist.isEmpty()) artist = str(md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST));
                 id = str(md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID));
                 pkg = str(mc.getPackageName());
+                durMs = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
+                album = str(md.getString(MediaMetadata.METADATA_KEY_ALBUM));
                 basePos = position(mc);
                 PlaybackState ms = mc.getPlaybackState();
                 isPlaying = ms != null && ms.getState() == PlaybackState.STATE_PLAYING;
+                queueId = ms == null ? -1L : ms.getActiveQueueItemId();
             }
             if (title.isEmpty()) {
                 restore();
                 return;
             }
+            // 匹配用原始标题（保留 (Live) / (Remaster) 等版本信息），显示 / 缓存仍用去括号后的标题
+            String rawMatchTitle = title;
             title = title.replaceAll("\\s*[\\(（\\[【].*?[\\)）\\]】]", "").trim();
             // 有些播放器把「歌手 - 歌名」整段塞进标题
             int dash = title.indexOf(" - ");
@@ -272,46 +347,79 @@ final class IslandLyrics {
                 if (artist.isEmpty()) artist = title.substring(0, dash).trim();
                 title = title.substring(dash + 3).trim();
             }
+            String matchTitle = rawMatchTitle;
+            int rdash = matchTitle.indexOf(" - ");
+            if (rdash > 0) matchTitle = matchTitle.substring(rdash + 3).trim();
+            if (matchTitle.isEmpty()) matchTitle = title;
 
             String k = title + "|" + artist;
             // 换歌判定：mediaId 变了才重置；没有 mediaId 的播放器退回标题（否则会漏真换歌）；
             // 同一 mediaId 下标题被改写（歌名 ↔ 歌词行）不算换歌，除非新标题不是歌词行且稳定 3 秒。
+            // 另按 TrackIdentity 合并同一首播放器分次补齐的歌手/专辑/时长；queueId 变化或
+            // 播放位置回退到开头且正在播放（重播）也算新歌。
             String idKey = id.isEmpty() ? "" : pkg + "/" + id;
+            boolean queueChanged = queueId >= 0L && lastQueueId >= 0L && queueId != lastQueueId;
+            boolean restarted = isPlaying && lastKnownPos > 1000L && basePos >= 0L
+                    && basePos < 1000L && lastKnownPos - basePos > 1000L
+                    && !clock.inHandover(android.os.SystemClock.elapsedRealtime());
+            boolean continues = TrackIdentity.continues(lastPkg, lastTitle, lastArtist, lastAlbum, lastDuration,
+                    pkg, title, artist, album, durMs);
             boolean changed;
             if (!idKey.isEmpty()) {
-                changed = !idKey.equals(lastId);
+                changed = !idKey.equals(lastId) || queueChanged || restarted;
                 if (!changed && !k.equals(key)) {
-                    if (!k.equals(taPending)) {
-                        taPending = k;
-                        taPendingAt = now;
+                    if (!continues) {
+                        if (!k.equals(taPending)) {
+                            taPending = k;
+                            taPendingAt = now;
+                        }
+                        changed = !isLyricText(title) && now - taPendingAt >= 3000L;
                     }
-                    changed = !isLyricText(title) && now - taPendingAt >= 3000L;
                 }
             } else {
-                changed = !k.equals(key);
+                changed = queueChanged || restarted || (!k.equals(key) && !continues);
             }
             if (changed) {
+                boolean sameKey = k.equals(key);
                 lastId = idKey;
                 taPending = "";
                 key = k;
                 times = new long[0];
                 texts = new String[0];
+                transTexts = new String[0];
+                endTimes = new long[0];
+                singEnds = new long[0];
                 lineIdx = -1;
                 lineSet = new java.util.HashSet<>();
                 // 切歌瞬间先清空：旧句和旧文档都要清。rawLrc 不清的话，PortHooks.tick 会用
                 // SuperLyricSource.cachedLrc() 把旧歌词恢复回 PortNowPlaying.lrc。
+                clock.adoptTrack(android.os.SystemClock.elapsedRealtime(), lastKnownPos);
+                lastKnownPos = -1L;
+                LyricEpoch.invalidate();
                 trackChangedAt = android.os.SystemClock.elapsedRealtime();
                 lineText = "";
                 nextText = "";
+                lineTrans = "";
+                nextTrans = "";
                 rawLrc = "";
+                rawTrans = "";
+                cachedLrc = null;
+                cachedLrcRaw = "";
+                cachedLrcTrans = "";
+                exhaustedKey = "";
                 PortNowPlaying.lrc = null;
                 // 标题 / 歌手同步换成新歌的：取词期间右栏会退到歌手 / 歌名，不能还挂着上一首
                 PortNowPlaying.title = bTitle != null && !bTitle.isEmpty() ? bTitle : title;
                 PortNowPlaying.artist = bArtist != null && !bArtist.isEmpty() ? bArtist : artist;
+                // 同一首（重播 / 队列切到同一录音）缓存里有词就直接用，不用再等 1.2s 和再发请求
+                LyricDoc cachedSame = sameKey ? LRC_CACHE.get(cacheKeyOf(k, matchTitle)) : null;
                 // 播放器自己带的时间轴最准，先用它；没有才去外面找
                 String mediaLrc = (bLrc.isEmpty() || !title.equals(bLrcTitle)) ? "" : bLrc;
                 String src = Conf.get("island_lyric_source", "auto");
-                if (!mediaLrc.isEmpty() && !"local".equals(src)) {
+                if (cachedSame != null && applyDoc(cachedSame, k)) {
+                    fetchAfter = 0;
+                    IslandGlass.note("lyric from cache (same track)");
+                } else if (!mediaLrc.isEmpty() && !"local".equals(src)) {
                     parseLyric(mediaLrc);
                     fetchAfter = 0;
                     IslandGlass.note("lyric from media session");
@@ -319,10 +427,17 @@ final class IslandLyrics {
                     fetchAfter = now + 1200;
                 }
             }
+            // 记录曲目字段供下一轮 TrackIdentity / queueId / 重播判定使用（continues 时不清歌词）
+            lastTitle = title;
+            lastArtist = artist;
+            lastAlbum = album;
+            lastPkg = pkg;
+            lastDuration = durMs;
+            lastQueueId = queueId;
             if (texts.length == 0 && fetchAfter > 0 && now >= fetchAfter) {
                 fetchAfter = 0;
                 lastRequest = now;
-                fetchAsync(root.getContext(), k, title, artist);
+                fetchAsync(root.getContext(), key, title, artist, matchTitle, durMs, album);
             }
             if (texts.length == 0) {
                 hideCapsuleView();
@@ -357,12 +472,18 @@ final class IslandLyrics {
             }
             wasPlaying = isPlaying;
             long pos = Conf.number("island_lyric_offset", 0, -3000, 3000);
+            long rawPos = -1L;
             if (anchorPos >= 0) {
-                pos += anchorPos;
+                rawPos = anchorPos;
                 // 只有在播才按本地时钟外推；暂停 / 停止时位置冻结，歌词不再往前走
                 if (isPlaying && anchorAt > 0) {
-                    pos += android.os.SystemClock.uptimeMillis() - anchorAt;
+                    rawPos += android.os.SystemClock.uptimeMillis() - anchorAt;
                 }
+                // 换歌后 1.2s 内隔离上一首的旧尾位置；位置钳制到 duration
+                rawPos = clock.isolate(android.os.SystemClock.elapsedRealtime(), rawPos);
+                rawPos = PlaybackClock.clamp(rawPos, durMs > 0L ? durMs : bDuration);
+                lastKnownPos = rawPos;
+                pos += rawPos;
             }
             int sizeCfg2 = Conf.number("island_lyric_size", 1, 0, 2);
             float sc = sizeCfg2 == 0 ? 0.85f : sizeCfg2 == 2 ? 1.18f : 1f;
@@ -371,6 +492,7 @@ final class IslandLyrics {
                 lineIdx = -1;
                 lineText = "";
                 gapNext = -1;
+                syncTransForDisplay(-1);
                 for (long t : times) {
                     if (t > pos) {
                         gapNext = t;
@@ -384,6 +506,7 @@ final class IslandLyrics {
             }
             String prevLine = idx > 0 ? texts[idx - 1] : "";
             lineText = texts[idx];
+            nextText = idx + 1 < texts.length ? texts[idx + 1] : "";
             try {
                 String t2 = bTitle != null && !bTitle.isEmpty() ? bTitle : title;
                 String a2 = bArtist != null && !bArtist.isEmpty() ? bArtist : artist;
@@ -391,10 +514,18 @@ final class IslandLyrics {
                 PortNowPlaying.artist = a2;
                 PortNowPlaying.feed(pos, isPlaying, 1f);
                 String raw = rawLrc;
+                String rawT = rawTrans;
                 PortLrc pl = null;
                 if (raw != null && !raw.isEmpty()) {
-                    pl = PortLrc.parse(raw, null);
-                    PortNowPlaying.setLrc(pl);
+                    if (cachedLrc != null && raw.equals(cachedLrcRaw) && rawT.equals(cachedLrcTrans)) {
+                        pl = cachedLrc;
+                    } else {
+                        pl = PortLrc.parse(raw, rawT);
+                        cachedLrc = pl;
+                        cachedLrcRaw = raw;
+                        cachedLrcTrans = rawT;
+                    }
+                    if (pl != null) PortNowPlaying.setLrc(pl);
                 }
                 if (SystemClock.uptimeMillis() - lastPortDbg > 2000) {
                     lastPortDbg = SystemClock.uptimeMillis();
@@ -406,7 +537,7 @@ final class IslandLyrics {
             }
             titleText = title;
             artistText = artist;
-            nextText = idx + 1 < texts.length ? texts[idx + 1] : "";
+            syncTransForDisplay(idx);
             long start = times[idx];
             long endT = idx + 1 < times.length ? times[idx + 1] : start + 5000;
             hideCapsuleView();
@@ -435,14 +566,7 @@ final class IslandLyrics {
                     ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
             if (msm == null) return null;
             List<MediaController> list = msm.getActiveSessions(null);
-            MediaController best = null;
-            for (MediaController m : list) {
-                PlaybackState s = m.getPlaybackState();
-                if (s == null) continue;
-                if (s.getState() == PlaybackState.STATE_PLAYING) return m;
-                if (best == null) best = m;
-            }
-            return best;
+            return sessionPick.pick(list);
         } catch (Throwable t) {
             return null;
         }
@@ -1161,123 +1285,670 @@ final class IslandLyrics {
         return s == null ? "" : s.trim();
     }
 
-    // ---- 歌词抓取（网易云）----
+    // ---- 歌词抓取（多源候选匹配 + 并发竞速 + 请求纪元/重试）----
 
-    private static void fetchAsync(Context ctx, String k, String title, String artist) {
-        if (LRC_CACHE.containsKey(k)) {
-            parse(LRC_CACHE.get(k));
+    private static final String UA = "VivoIslandKugouLyric/1.3.3 (Android)";
+    private static final String UA_WEB = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+
+    private static final class LookupResult {
+        final LyricDoc doc;
+        /** 至少有一个源正常返回过（无网络异常）：为 true 时说明确实没匹配到，不必重试。 */
+        final boolean anyOk;
+
+        LookupResult(LyricDoc doc, boolean anyOk) {
+            this.doc = doc;
+            this.anyOk = anyOk;
+        }
+    }
+
+    private static void fetchAsync(Context ctx, String k, String title, String artist,
+                                   String matchTitle, long durationMs, String album) {
+        final String cacheKey = cacheKeyOf(k, matchTitle);
+        LyricDoc cached = LRC_CACHE.get(cacheKey);
+        if (cached != null) {
+            if (k.equals(key) && applyDoc(cached, k)) {
+                Conf.put("island_lyric_state", "已取到歌词 " + texts.length + " 行");
+            }
             return;
         }
+        if (cacheKey.equals(exhaustedKey)) return;
+        final String src = Conf.get("island_lyric_source", "auto");
+        final long epoch = LyricEpoch.begin();
+        final LyricMatch.Meta meta = new LyricMatch.Meta(
+                matchTitle == null || matchTitle.isEmpty() ? title : matchTitle,
+                artist, album, durationMs, bPkg);
         new Thread(() -> {
-            String src = Conf.get("island_lyric_source", "auto");
-            String[] order = "local".equals(src) ? new String[]{"local"}
-                    : "qq".equals(src) ? new String[]{"local", "qq", "kugou", "netease"}
-                    : "kugou".equals(src) ? new String[]{"local", "kugou", "lrclib", "qq", "netease"}
-                    : "netease".equals(src) ? new String[]{"local", "netease", "kugou", "qq"}
-                    : new String[]{"local", "kugou", "lrclib", "qq", "netease"};
-            String lrc = null;
-            for (String s1 : order) {
-                try {
-                    if ("local".equals(s1)) lrc = local(title, artist);
-                    else if ("lrclib".equals(s1)) lrc = lrclib(title, artist);
-                    else if ("qq".equals(s1)) lrc = qq(title, artist);
-                    else if ("kugou".equals(s1)) lrc = kugou(title, artist);
-                    else lrc = netease(title, artist);
-                } catch (Throwable t) {
-                    IslandGlass.note(s1 + " failed: " + t);
+            LyricDoc doc = null;
+            boolean hardFail = false;
+            for (int attempt = 0; attempt < 3 && doc == null; attempt++) {
+                if (!LyricEpoch.isCurrent(epoch) || !k.equals(key)) return;
+                if (attempt > 0) {
+                    try {
+                        Thread.sleep(attempt == 1 ? 1800L : 4000L);
+                    } catch (InterruptedException ie) {
+                        return;
+                    }
+                    if (!LyricEpoch.isCurrent(epoch) || !k.equals(key)) return;
                 }
-                if (lrc != null && !lrc.isEmpty()) {
-                    IslandGlass.note("lyric from " + s1);
+                LookupResult r = null;
+                try {
+                    r = lookup(src, meta, title, artist, epoch);
+                } catch (Throwable t) {
+                    IslandGlass.note("lyric lookup failed: " + t);
+                }
+                if (r != null && r.doc != null) {
+                    doc = r.doc;
                     break;
                 }
+                hardFail = r == null || !r.anyOk;
+                // 源都正常应答但确实没有匹配到的歌词 → 没必要再重试
+                if (!hardFail) break;
             }
-            if (lrc == null || lrc.isEmpty()) {
-                Conf.put("island_lyric_state", k + "：没有找到歌词");
-                IslandGlass.note("lyric: empty for " + k);
+            if (!LyricEpoch.isCurrent(epoch) || !k.equals(key)) return;
+            if (doc == null || doc.lrc == null || doc.lrc.trim().isEmpty()) {
+                if (LyricEpoch.isCurrent(epoch) && k.equals(key)) {
+                    exhaustedKey = cacheKey;
+                    Conf.put("island_lyric_state", k + "：没有找到歌词");
+                    IslandGlass.note("lyric: empty for " + k + " hardFail=" + hardFail);
+                }
                 return;
             }
-            LRC_CACHE.put(k, lrc);
-            parse(lrc);
-            IslandGlass.note("lyric loaded for " + k + " lines=" + texts.length);
-            Conf.put("island_lyric_state", "已取到歌词 " + texts.length + " 行");
+            boolean ok = applyDoc(doc, k, epoch);
+            if (!ok) {
+                // applyDoc 因换歌/纪元失效被拒绝：旧线程不能写状态，也不能污染缓存
+                if (LyricEpoch.isCurrent(epoch) && k.equals(key)) {
+                    exhaustedKey = cacheKey;
+                    Conf.put("island_lyric_state", k + "：没有找到歌词");
+                }
+                return;
+            }
+            LRC_CACHE.put(cacheKey, doc);
+            IslandGlass.note("lyric loaded for " + k + " source=" + doc.source + " lines=" + texts.length);
+            if (LyricEpoch.isCurrent(epoch) && k.equals(key)) {
+                Conf.put("island_lyric_state", "已取到歌词 " + texts.length + " 行");
+            }
         }, "vos-lyric").start();
     }
 
-    /** QQ 音乐：search(mid) -> fcg_query_lyric_new(base64 lrc)。 */
-    private static String qq(String title, String artist) throws Exception {
-        String kw = URLEncoder.encode((title + " " + artist).trim(), "UTF-8");
-        String search = getRef("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?ct=24&qqmusic_ver=1298"
-                + "&new_json=1&remoteplace=txt.yqq.song&searchid=0&t=0&aggr=1&cr=1&catZhida=1"
-                + "&lossless=0&flag_qc=0&p=1&n=1&w=" + kw
-                + "&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8"
-                + "&notice=0&platform=yqq.json&needNewCode=0", "https://y.qq.com/");
-        String mid = pickStr(search, "\"mid\":\"");
-        if (mid == null) {
-            IslandGlass.note("qq search miss: " + cut(search));
-            return null;
-        }
-        String det = getRef("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=" + mid
-                + "&g_tk=5381&format=json&inCharset=utf8&outCharset=utf-8&nobase64=0"
-                + "&loginUin=0&hostUin=0&platform=yqq.json&needNewCode=0", "https://y.qq.com/");
-        String b64 = pickStr(det, "\"lyric\":\"");
-        if (b64 == null) {
-            IslandGlass.note("qq lyric miss: " + cut(det));
-            return null;
-        }
-        b64 = b64.replace("\\n", "").replace("\\/", "/");
-        byte[] raw = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
-        return new String(raw, "UTF-8");
+    /** 缓存/失败标记按「去括号歌名|歌手|原始歌名」区分，避免 Live 版误用录音室版的词。 */
+    private static String cacheKeyOf(String k, String matchTitle) {
+        return k + "|" + (matchTitle == null ? "" : matchTitle);
     }
 
-    /** 酷狗（浮屿同款）：lyrics.kugou.com/search -> download(krc/lrc base64)。 */
-    private static String kugou(String title, String artist) throws Exception {
-        String kw = URLEncoder.encode(title, "UTF-8");
-        String search = getRef("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword="
-                + kw + "&duration=&hash=", "https://www.kugou.com/", UA);
-        String id = pickNum(search, "\"id\"");
-        String key = pickStr(search, "\"accesskey\":\"");
-        if (id == null || key == null) {
-            IslandGlass.note("kugou search miss: " + cut(search));
+    private static LookupResult lookup(String src, LyricMatch.Meta meta, String title, String artist, long epoch) {
+        if ("local".equals(src)) {
+            return new LookupResult(localDoc(title, artist), true);
+        }
+        if ("qq".equals(src) || "kugou".equals(src) || "netease".equals(src) || "lrclib".equals(src)) {
+            String[] order = "qq".equals(src) ? new String[]{"local", "qq", "kugou", "netease"}
+                    : "kugou".equals(src) ? new String[]{"local", "kugou", "lrclib", "qq", "netease"}
+                    : "lrclib".equals(src) ? new String[]{"local", "lrclib", "qq", "netease", "kugou"}
+                    : new String[]{"local", "netease", "kugou", "qq"};
+            return lookupSequential(order, meta, title, artist, epoch);
+        }
+        // auto：本地文件优先；没有就 QQ / 网易 / 酷狗并发，谁先匹配成功用谁，LRCLIB 1.2s 后兜底
+        LyricDoc lc = localDoc(title, artist);
+        if (lc != null) return new LookupResult(lc, true);
+        return race(meta, title, artist, epoch);
+    }
+
+    private static LookupResult lookupSequential(String[] order, LyricMatch.Meta meta,
+                                                 String title, String artist, long epoch) {
+        AtomicBoolean anyOk = new AtomicBoolean(false);
+        for (String name : order) {
+            if (!LyricEpoch.isCurrent(epoch)) break;
+            LyricDoc d = fetchFromSource(name, meta, title, artist, epoch, anyOk);
+            if (d != null && d.lrc != null && !d.lrc.trim().isEmpty()) {
+                IslandGlass.note("lyric from " + name + " (" + d.source + ")");
+                return new LookupResult(d, true);
+            }
+        }
+        return new LookupResult(null, anyOk.get());
+    }
+
+    /** 并发取词：3 个源并行，取最先有效的结果；LRCLIB 只在 1.2s 内没人命中时才发起。 */
+    private static LookupResult race(final LyricMatch.Meta meta, final String title,
+                                     final String artist, final long epoch) {
+        final AtomicBoolean anyOk = new AtomicBoolean(false);
+        ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
+            Thread t = new Thread(r, "vos-lyric-src");
+            t.setDaemon(true);
+            return t;
+        });
+        ExecutorCompletionService<LyricDoc> ecs = new ExecutorCompletionService<>(pool);
+        int remaining = 0;
+        for (final String name : new String[]{"qq", "netease", "kugou"}) {
+            ecs.submit(() -> fetchFromSource(name, meta, title, artist, epoch, anyOk));
+            remaining++;
+        }
+        boolean lrclibSubmitted = false;
+        long lrclibAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1200L);
+        try {
+            while (true) {
+                if (!LyricEpoch.isCurrent(epoch)) break;
+                if (remaining == 0) {
+                    if (!lrclibSubmitted) {
+                        ecs.submit(() -> fetchFromSource("lrclib", meta, title, artist, epoch, anyOk));
+                        lrclibSubmitted = true;
+                        remaining = 1;
+                    } else {
+                        break;
+                    }
+                }
+                long waitNs;
+                if (!lrclibSubmitted) {
+                    waitNs = lrclibAt - System.nanoTime();
+                    if (waitNs <= 0L) {
+                        ecs.submit(() -> fetchFromSource("lrclib", meta, title, artist, epoch, anyOk));
+                        lrclibSubmitted = true;
+                        remaining++;
+                        continue;
+                    }
+                } else {
+                    waitNs = TimeUnit.SECONDS.toNanos(10L);
+                }
+                Future<LyricDoc> f;
+                try {
+                    f = ecs.poll(waitNs, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                if (f == null) continue;
+                remaining--;
+                LyricDoc d = null;
+                try {
+                    d = f.get();
+                } catch (Throwable ignored) {
+                }
+                if (d != null && d.lrc != null && !d.lrc.trim().isEmpty()) {
+                    IslandGlass.note("lyric race won by " + d.source);
+                    return new LookupResult(d, true);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        return new LookupResult(null, anyOk.get());
+    }
+
+    /**
+     * 依次尝试歌名变体（原名 / 去版本括号 / 转简体），每次都用候选评分挑最合适的条目。
+     * 网络/接口异常直接跳出，交给外层 1.8s / 4s 退避重试。
+     */
+    private static LyricDoc fetchFromSource(String name, LyricMatch.Meta meta, String title,
+                                            String artist, long epoch, AtomicBoolean anyOk) {
+        if ("local".equals(name)) return localDoc(title, artist);
+        String cleaned = LyricMatch.cleanSongTitle(meta.title);
+        if (cleaned.isEmpty()) cleaned = title;
+        String a = meta.artist.isEmpty() ? artist : meta.artist;
+        List<String[]> variants = LyricMatch.buildQueryVariants(meta.title, cleaned, a);
+        if (variants.isEmpty()) variants.add(new String[]{title, artist});
+        int max = Math.min(3, variants.size());
+        for (int i = 0; i < max; i++) {
+            if (!LyricEpoch.isCurrent(epoch)) return null;
+            String[] v = variants.get(i);
+            try {
+                LyricDoc d = fetchVariant(name, meta, v[0], v[1], epoch);
+                if (anyOk != null) anyOk.set(true);
+                if (d != null && d.lrc != null && !d.lrc.trim().isEmpty() && validDoc(d)) {
+                    return d;
+                }
+            } catch (Throwable t) {
+                IslandGlass.note(name + " failed: " + t);
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static LyricDoc fetchVariant(String name, LyricMatch.Meta meta, String qTitle,
+                                         String qArtist, long epoch) throws Exception {
+        if (!LyricEpoch.isCurrent(epoch)) return null;
+        if ("qq".equals(name)) return qqDoc(meta, qTitle, qArtist);
+        if ("netease".equals(name)) return neteaseDoc(meta, qTitle, qArtist);
+        if ("kugou".equals(name)) return kugouDoc(meta, qTitle, qArtist);
+        if ("lrclib".equals(name)) return lrclibDoc(meta, qTitle, qArtist);
+        return null;
+    }
+
+    private static boolean validDoc(LyricDoc d) {
+        try {
+            PortLrc p = PortLrc.parse(d.lrc, d.trans);
+            return p != null && p.lines.length > 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static LyricDoc localDoc(String title, String artist) {
+        String lrc = local(title, artist);
+        if (lrc == null || lrc.isEmpty()) return null;
+        return new LyricDoc(lrc, null, "本地歌词");
+    }
+
+    // ---- QQ 音乐：client_search_cp 多候选评分；musicu GetPlayLyricInfo(trans=1) 取双语，fcg 兜底 ----
+
+    private static LyricDoc qqDoc(LyricMatch.Meta meta, String qTitle, String qArtist) throws Exception {
+        String query = (qTitle + (qArtist.isEmpty() ? "" : " " + qArtist)).trim();
+        String search = getRef("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=8&w="
+                + URLEncoder.encode(query, "UTF-8") + "&cr=1&g_tk=5381", "https://y.qq.com/");
+        JSONArray list = null;
+        try {
+            JSONObject root = new JSONObject(unwrapJson(search));
+            JSONObject data = root.optJSONObject("data");
+            JSONObject song = data == null ? null : data.optJSONObject("song");
+            list = song == null ? null : song.optJSONArray("list");
+        } catch (Throwable t) {
+            IslandGlass.note("qq search parse: " + t);
+        }
+        if (list == null || list.length() == 0) list = searchQqMusicu(query);
+        if (list == null || list.length() == 0) return null;
+
+        String bestMid = null;
+        int bestScore = Integer.MIN_VALUE;
+        int n = Math.min(list.length(), 8);
+        for (int i = 0; i < n; i++) {
+            JSONObject s = list.optJSONObject(i);
+            if (s == null) continue;
+            String mid = firstNonEmpty(s.optString("songmid"), s.optString("mid"));
+            if (mid.isEmpty()) continue;
+            String name = LyricMatch.unescapeHtml(firstNonEmpty(s.optString("songname"), s.optString("name")));
+            if (name.isEmpty()) continue;
+            long durMs = s.optLong("interval", 0L) * 1000L;
+            if (durMs <= 0L && s.has("duration")) {
+                try {
+                    durMs = s.optLong("duration", 0L) * 1000L;
+                } catch (Throwable ignored) {
+                }
+            }
+            String artistNames = qqSingers(s);
+            JSONObject alb = s.optJSONObject("album");
+            String album = firstNonEmpty(s.optString("albumname"), alb == null ? "" : alb.optString("name"));
+            if (!LyricMatch.acceptsVersion(meta, name, artistNames, durMs)) continue;
+            int score = LyricMatch.scoreCandidate(qTitle, qArtist, meta.durationMs, name, artistNames,
+                    durMs, Math.max(0, (8 - i) * 2), meta.album, album);
+            if (score > bestScore) {
+                bestScore = score;
+                bestMid = mid;
+            }
+        }
+        if (bestMid == null || bestScore < 10) return null;
+
+        String lrc = null;
+        String trans = null;
+        // 1) musicu 接口带官方翻译（trans=1）
+        try {
+            JSONObject comm = new JSONObject();
+            comm.put("ct", "19");
+            comm.put("cv", "1859");
+            comm.put("uin", "0");
+            JSONObject param = new JSONObject();
+            param.put("songMID", bestMid);
+            param.put("trans", 1);
+            param.put("roma", 0);
+            param.put("qrc", 0);
+            JSONObject req = new JSONObject();
+            req.put("module", "music.musichallSong.PlayLyricInfo");
+            req.put("method", "GetPlayLyricInfo");
+            req.put("param", param);
+            JSONObject payload = new JSONObject();
+            payload.put("comm", comm);
+            payload.put("req", req);
+            String body = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", payload.toString(),
+                    "https://y.qq.com/");
+            JSONObject root = new JSONObject(body);
+            JSONObject reqObj = root.optJSONObject("req");
+            JSONObject data = reqObj == null ? null : reqObj.optJSONObject("data");
+            if (data != null) {
+                lrc = decodeQqField(data.optString("lyric"));
+                trans = decodeQqField(data.optString("trans"));
+            }
+        } catch (Throwable t) {
+            IslandGlass.note("qq musicu failed: " + t);
+        }
+        // 2) 旧 fcg 接口兜底（musicu 失败或无歌词时保持旧链路可用）
+        if (lrc == null || lrc.trim().isEmpty()) {
+            String det = getRef("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=" + bestMid
+                    + "&g_tk=5381&format=json&inCharset=utf8&outCharset=utf-8&nobase64=0"
+                    + "&loginUin=0&hostUin=0&platform=yqq.json&needNewCode=0", "https://y.qq.com/");
+            JSONObject dj = new JSONObject(unwrapJson(det));
+            lrc = decodeQqField(dj.optString("lyric"));
+            if (trans == null || trans.trim().isEmpty()) trans = decodeQqField(dj.optString("trans"));
+        }
+        if (lrc == null || lrc.trim().isEmpty()) return null;
+        boolean hasTrans = trans != null && !trans.trim().isEmpty();
+        return new LyricDoc(lrc, hasTrans ? trans : null, hasTrans ? "QQ官方双语词库" : "QQ音乐");
+    }
+
+    /** QQ 搜索兜底：musicu DoSearchForQQMusicDesktop。 */
+    private static JSONArray searchQqMusicu(String query) {
+        try {
+            JSONObject comm = new JSONObject();
+            comm.put("ct", "19");
+            comm.put("cv", "1859");
+            comm.put("uin", "0");
+            JSONObject param = new JSONObject();
+            param.put("grp", 1);
+            param.put("num_per_page", 8);
+            param.put("page_num", 1);
+            param.put("query", query);
+            param.put("search_type", 0);
+            JSONObject req = new JSONObject();
+            req.put("method", "DoSearchForQQMusicDesktop");
+            req.put("module", "music.search.SearchCgiService");
+            req.put("param", param);
+            JSONObject payload = new JSONObject();
+            payload.put("comm", comm);
+            payload.put("req", req);
+            String body = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", payload.toString(),
+                    "https://y.qq.com/");
+            JSONObject root = new JSONObject(body);
+            JSONObject r = root.optJSONObject("req");
+            JSONObject data = r == null ? null : r.optJSONObject("data");
+            JSONObject bodyObj = data == null ? null : data.optJSONObject("body");
+            JSONObject song = bodyObj == null ? null : bodyObj.optJSONObject("song");
+            return song == null ? null : song.optJSONArray("list");
+        } catch (Throwable t) {
+            IslandGlass.note("qq musicu search failed: " + t);
             return null;
         }
+    }
+
+    private static String qqSingers(JSONObject s) {
+        JSONArray arr = s.optJSONArray("singer");
+        StringBuilder sb = new StringBuilder();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String n = LyricMatch.unescapeHtml(o.optString("name", ""));
+                if (n.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(n);
+            }
+        }
+        if (sb.length() == 0) {
+            String single = s.optString("singer", "");
+            if (!single.isEmpty()) sb.append(single);
+        }
+        return sb.toString();
+    }
+
+    private static String decodeQqField(String b64) {
+        if (b64 == null) return null;
+        String v = b64.trim();
+        if (v.isEmpty()) return null;
+        if (v.startsWith("[") || v.startsWith("{")) return LyricMatch.unescapeHtml(v);
+        try {
+            byte[] raw = android.util.Base64.decode(v, android.util.Base64.DEFAULT);
+            return LyricMatch.unescapeHtml(new String(raw, "UTF-8"));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ---- 网易云：search 多候选评分；歌词接口直接解析 tlyric 作为翻译 ----
+
+    private static LyricDoc neteaseDoc(LyricMatch.Meta meta, String qTitle, String qArtist) throws Exception {
+        String keywords = (qTitle + (qArtist.isEmpty() ? "" : " " + qArtist)).trim();
+        String search = get("https://music.163.com/api/search/get/web?s="
+                + URLEncoder.encode(keywords, "UTF-8") + "&type=1&limit=8&offset=0");
+        JSONObject root = new JSONObject(search);
+        int code = root.optInt("code", 200);
+        if (code == 405 || code == 429) throw new java.io.IOException("netease rate limited " + code);
+        JSONObject result = root.optJSONObject("result");
+        JSONArray songs = result == null ? null : result.optJSONArray("songs");
+        if (songs == null || songs.length() == 0) return null;
+
+        long bestId = -1L;
+        int bestScore = Integer.MIN_VALUE;
+        int n = Math.min(songs.length(), 8);
+        for (int i = 0; i < n; i++) {
+            JSONObject song = songs.optJSONObject(i);
+            if (song == null) continue;
+            long id = song.optLong("id", -1L);
+            if (id <= 0L) continue;
+            String sName = LyricMatch.unescapeHtml(song.optString("name", ""));
+            if (sName.isEmpty()) continue;
+            long sDur = song.optLong("duration", 0L);
+            StringBuilder artists = new StringBuilder();
+            JSONArray arr = song.optJSONArray("artists");
+            if (arr != null) {
+                for (int j = 0; j < arr.length(); j++) {
+                    JSONObject a = arr.optJSONObject(j);
+                    if (a == null) continue;
+                    String an = a.optString("name", "");
+                    if (an.isEmpty()) continue;
+                    if (artists.length() > 0) artists.append(' ');
+                    artists.append(an);
+                }
+            }
+            String artistNames = artists.toString();
+            if (!LyricMatch.acceptsVersion(meta, sName, artistNames, sDur)) continue;
+            JSONObject alb = song.optJSONObject("album");
+            String albumName = alb == null ? "" : alb.optString("name", "");
+            int score = LyricMatch.scoreCandidate(qTitle, qArtist, meta.durationMs, sName, artistNames,
+                    sDur, Math.max(0, (8 - i) * 2), meta.album, albumName);
+            if (score > bestScore) {
+                bestScore = score;
+                bestId = id;
+            }
+        }
+        if (bestId <= 0L || bestScore < 10) return null;
+
+        String detail = get("https://music.163.com/api/song/lyric?id=" + bestId + "&lv=1&kv=-1&tv=-1");
+        JSONObject dj = new JSONObject(detail);
+        int code2 = dj.optInt("code", 200);
+        if (code2 == 405 || code2 == 429) throw new java.io.IOException("netease rate limited " + code2);
+        String lrc = lyricField(dj, "lrc");
+        String tlyric = lyricField(dj, "tlyric");
+        if (lrc.trim().isEmpty()) return null;
+        boolean hasTrans = !tlyric.trim().isEmpty();
+        return new LyricDoc(lrc, hasTrans ? tlyric : null, hasTrans ? "网易云官方双语词库" : "网易云音乐");
+    }
+
+    private static String lyricField(JSONObject root, String key) {
+        JSONObject o = root.optJSONObject(key);
+        String s = o == null ? "" : o.optString("lyric", "");
+        return s == null ? "" : s;
+    }
+
+    // ---- 酷狗：search 多候选评分；download 优先 KRC（逐字 + 翻译）再退回 lrc ----
+
+    private static LyricDoc kugouDoc(LyricMatch.Meta meta, String qTitle, String qArtist) throws Exception {
+        String keyword = (qTitle + (qArtist.isEmpty() ? "" : " " + qArtist)).trim();
+        String url = "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword="
+                + URLEncoder.encode(keyword, "UTF-8");
+        if (meta.durationMs > 0L) url += "&duration=" + meta.durationMs;
+        String search = getRef(url, "https://www.kugou.com/", UA);
+        JSONArray candidates = null;
+        try {
+            candidates = new JSONObject(search).optJSONArray("candidates");
+        } catch (Throwable t) {
+            IslandGlass.note("kugou search parse: " + t);
+            throw new java.io.IOException("kugou search bad response");
+        }
+        String[] pick = pickBestKugou(candidates, qTitle, qArtist, meta);
+        if (pick == null) {
+            // 关键词搜索没有可信候选时，用歌曲搜索拿 hash 再按 hash 找一次词库
+            pick = pickBestKugou(kugouCandidatesByHash(meta, qTitle, qArtist), qTitle, qArtist, meta);
+        }
+        if (pick == null) return null;
+
+        String id = pick[0];
+        String accessKey = pick[1];
+        // 先取 KRC：带 <start,dur> 逐字和 [language:] 翻译
+        try {
+            String dl = getRef("https://lyrics.kugou.com/download?ver=1&client=pc&id=" + id
+                    + "&accesskey=" + accessKey + "&fmt=krc&charset=utf8",
+                    "https://www.kugou.com/", UA);
+            String content = new JSONObject(dl).optString("content", "");
+            if (!content.isEmpty()) {
+                KrcCodec.Doc krc = KrcCodec.decodeBase64(content);
+                if (krc != null && krc.lrc != null && !krc.lrc.trim().isEmpty()) {
+                    boolean hasTrans = krc.trans != null && !krc.trans.trim().isEmpty();
+                    return new LyricDoc(krc.lrc, hasTrans ? krc.trans : null,
+                            hasTrans ? "酷狗官方双语词库" : "酷狗音乐");
+                }
+            }
+        } catch (Throwable t) {
+            IslandGlass.note("kugou krc failed: " + t);
+        }
+        // KRC 不可用时退回普通 LRC
         String dl = getRef("https://lyrics.kugou.com/download?ver=1&client=pc&id=" + id
-                + "&accesskey=" + key + "&fmt=lrc&charset=utf8", "https://www.kugou.com/", UA);
-        String b64 = pickStr(dl, "\"content\":\"");
-        if (b64 == null) {
-            IslandGlass.note("kugou lyric miss: " + cut(dl));
-            return null;
-        }
-        return new String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), "UTF-8");
+                + "&accesskey=" + accessKey + "&fmt=lrc&charset=utf8",
+                "https://www.kugou.com/", UA);
+        String content = new JSONObject(dl).optString("content", "");
+        if (content.isEmpty()) return null;
+        String lrc = new String(android.util.Base64.decode(content, android.util.Base64.DEFAULT), "UTF-8");
+        return lrc.trim().isEmpty() ? null : new LyricDoc(lrc, null, "酷狗音乐");
     }
 
-    /** lrclib.net：免费公开歌词库（浮屿的兜底源）。 */
-    private static String lrclib(String title, String artist) throws Exception {
-        String u = "https://lrclib.net/api/search?track_name="
-                + URLEncoder.encode(title, "UTF-8");
-        String r = getRef(u, "https://lrclib.net/", UA);
-        String lrc = pickText(r, "\"syncedLyrics\":\"");
-        if (lrc == null || lrc.isEmpty()) {
-            IslandGlass.note("lrclib miss: " + cut(r));
-            return null;
+    private static String[] pickBestKugou(JSONArray candidates, String qTitle, String qArtist,
+                                          LyricMatch.Meta meta) {
+        if (candidates == null || candidates.length() == 0) return null;
+        String bestId = null;
+        String bestKey = null;
+        int bestScore = Integer.MIN_VALUE;
+        int n = Math.min(candidates.length(), 10);
+        for (int i = 0; i < n; i++) {
+            JSONObject cand = candidates.optJSONObject(i);
+            if (cand == null) continue;
+            String id = cand.optString("id", "");
+            String accessKey = cand.optString("accesskey", "");
+            if (id.isEmpty() || accessKey.isEmpty()) continue;
+            String song = LyricMatch.unescapeHtml(cand.optString("song", ""));
+            String singer = LyricMatch.unescapeHtml(cand.optString("singer", ""));
+            long dur = cand.optLong("duration", 0L);
+            int kgScore = cand.optInt("score", 0);
+            if (!LyricMatch.acceptsVersion(meta, song, singer, dur)) continue;
+            int score = LyricMatch.scoreCandidate(qTitle, qArtist, meta.durationMs, song, singer, dur,
+                    Math.min(25, kgScore / 4), meta.album, "");
+            if (score > bestScore) {
+                bestScore = score;
+                bestId = id;
+                bestKey = accessKey;
+            }
         }
-        return lrc;
+        if (bestId == null || bestScore < 20) return null;
+        return new String[]{bestId, bestKey};
     }
 
-    private static final String UA = "VivoIslandKugouLyric/1.3.3 (Android)";
-
-    private static String netease(String title, String artist) throws Exception {
-        String q = URLEncoder.encode((title + " " + artist).trim(), "UTF-8");
-        String search = get("https://music.163.com/api/search/get/web?s=" + q
-                + "&type=1&limit=1&offset=0");
-        String id = pick(search, "\"id\":");
-        if (id == null) {
-            IslandGlass.note("netease search miss: " + cut(search));
+    /** 酷狗 hash 兜底：songsearch.kugou.com 拿文件 hash → lyrics.kugou.com/search?hash=。 */
+    private static JSONArray kugouCandidatesByHash(LyricMatch.Meta meta, String qTitle, String qArtist) {
+        try {
+            String keyword = (qTitle + (qArtist.isEmpty() ? "" : " " + qArtist)).trim();
+            String body = getRef("https://songsearch.kugou.com/song_search_v2?keyword="
+                    + URLEncoder.encode(keyword, "UTF-8") + "&page=1&pagesize=8&platform=WebFilter",
+                    "https://www.kugou.com/", UA);
+            JSONObject root = new JSONObject(body);
+            JSONObject data = root.optJSONObject("data");
+            JSONArray lists = data == null ? null : data.optJSONArray("lists");
+            if (lists == null || lists.length() == 0) return null;
+            String bestHash = null;
+            long bestDurMs = 0L;
+            int bestScore = Integer.MIN_VALUE;
+            int n = Math.min(lists.length(), 8);
+            for (int i = 0; i < n; i++) {
+                JSONObject it = lists.optJSONObject(i);
+                if (it == null) continue;
+                String hash = firstNonEmpty(it.optString("FileHash", ""), it.optString("HQFileHash", ""));
+                if (hash.isEmpty()) continue;
+                String sName = LyricMatch.unescapeHtml(it.optString("SongName", ""));
+                String sArtist = LyricMatch.unescapeHtml(it.optString("SingerName", ""));
+                long sDurMs = it.optLong("Duration", 0L) * 1000L;
+                if (meta.durationMs > 0L && sDurMs > 0L
+                        && Math.abs(sDurMs - meta.durationMs) > LyricMatch.MAX_DURATION_DIFF_MS) continue;
+                int score = LyricMatch.scoreCandidate(qTitle, qArtist, meta.durationMs, sName, sArtist,
+                        sDurMs, Math.max(0, (8 - i) * 2), meta.album, "");
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestHash = hash;
+                    bestDurMs = sDurMs;
+                }
+            }
+            if (bestHash == null || bestScore < 10) return null;
+            StringBuilder u = new StringBuilder("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=")
+                    .append(URLEncoder.encode(bestHash, "UTF-8"));
+            if (bestDurMs > 0L) u.append("&duration=").append(bestDurMs);
+            String res = getRef(u.toString(), "https://www.kugou.com/", UA);
+            return new JSONObject(res).optJSONArray("candidates");
+        } catch (Throwable t) {
+            IslandGlass.note("kugou hash fallback failed: " + t);
             return null;
         }
-        String detail = get("https://music.163.com/api/song/lyric?id=" + id + "&lv=1&kv=-1&tv=-1");
-        String lrc = pickText(detail);
-        if (lrc == null || lrc.isEmpty()) IslandGlass.note("netease lyric miss: " + cut(detail));
-        return lrc;
+    }
+
+    // ---- LRCLIB：/api/get 精确匹配（带歌手/专辑/时长）→ /api/search 候选评分兜底 ----
+
+    private static LyricDoc lrclibDoc(LyricMatch.Meta meta, String qTitle, String qArtist) throws Exception {
+        String baseTitle = qTitle.isEmpty() ? meta.title : qTitle;
+        try {
+            StringBuilder u = new StringBuilder("https://lrclib.net/api/get?track_name=")
+                    .append(URLEncoder.encode(baseTitle, "UTF-8"));
+            if (!qArtist.isEmpty()) {
+                u.append("&artist_name=").append(URLEncoder.encode(qArtist, "UTF-8"));
+            }
+            if (!meta.album.isEmpty()) {
+                String album = qTitle.equals(ChineseScript.toSimplified(qTitle))
+                        ? ChineseScript.toSimplified(meta.album) : meta.album;
+                u.append("&album_name=").append(URLEncoder.encode(album, "UTF-8"));
+            }
+            if (meta.durationMs > 0L) u.append("&duration=").append(meta.durationMs / 1000L);
+            String body = getRef(u.toString(), "https://lrclib.net/", UA_WEB);
+            JSONObject obj = new JSONObject(body);
+            String synced = obj.optString("syncedLyrics", "");
+            long dur = (long) (obj.optDouble("duration", 0.0) * 1000.0);
+            if (!synced.trim().isEmpty()
+                    && LyricMatch.acceptsVersion(meta, obj.optString("trackName", ""),
+                    obj.optString("artistName", ""), dur)) {
+                return new LyricDoc(synced, null, "LRCLIB");
+            }
+        } catch (Throwable t) {
+            // 404 / 无精确匹配：继续走搜索
+        }
+        StringBuilder su = new StringBuilder("https://lrclib.net/api/search?track_name=")
+                .append(URLEncoder.encode(baseTitle, "UTF-8"));
+        if (!qArtist.isEmpty()) su.append("&artist_name=").append(URLEncoder.encode(qArtist, "UTF-8"));
+        String sb = getRef(su.toString(), "https://lrclib.net/", UA_WEB);
+        JSONArray arr = new JSONArray(sb);
+        String bestSynced = null;
+        int bestScore = Integer.MIN_VALUE;
+        int n = Math.min(arr.length(), 15);
+        for (int i = 0; i < n; i++) {
+            JSONObject it = arr.optJSONObject(i);
+            if (it == null) continue;
+            String synced = it.optString("syncedLyrics", "");
+            if (synced.trim().isEmpty()) continue;
+            long dur = (long) (it.optDouble("duration", 0.0) * 1000.0);
+            String candArtist = it.optString("artistName", "");
+            if (!LyricMatch.acceptsVersion(meta, it.optString("trackName", ""), candArtist, dur)) continue;
+            int score = LyricMatch.scoreCandidate(qTitle, qArtist, meta.durationMs,
+                    it.optString("trackName", ""), candArtist, dur, synced.contains("<") ? 12 : 0,
+                    meta.album, it.optString("albumName", ""));
+            if (score > bestScore) {
+                bestScore = score;
+                bestSynced = synced;
+            }
+        }
+        if (bestSynced != null && bestScore >= 10) return new LyricDoc(bestSynced, null, "LRCLIB");
+        return null;
+    }
+
+    private static String firstNonEmpty(String a, String b) {
+        if (a != null && !a.trim().isEmpty()) return a.trim();
+        return b == null ? "" : b.trim();
+    }
+
+    private static String unwrapJson(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.startsWith("{")) return t;
+        int first = t.indexOf('{');
+        int last = t.lastIndexOf('}');
+        return first >= 0 && last > first ? t.substring(first, last + 1) : t;
     }
 
     private static final String[] LRC_DIRS = {
@@ -1409,6 +2080,16 @@ final class IslandLyrics {
             times = new long[ts.size()];
             for (int k = 0; k < times.length; k++) times[k] = ts.get(k);
             texts = tx.toArray(new String[0]);
+            transTexts = new String[0];
+            endTimes = new long[times.length];
+            singEnds = new long[times.length];
+            for (int k = 0; k < times.length; k++) {
+                long next = k + 1 < times.length ? times[k + 1] : times[k] + 5000L;
+                endTimes[k] = Math.max(next, times[k] + 400L);
+                singEnds[k] = Math.max(times[k] + 300L,
+                        Math.min(endTimes[k], times[k] + LyricMatch.estimateVocalDurationMs(texts[k])));
+            }
+            rawTrans = "";
             lineIdx = -1;
             rebuildLineSet();
             return true;
@@ -1441,6 +2122,7 @@ final class IslandLyrics {
             } else {
                 parse(s);
             }
+            if (times.length > 0) LyricEpoch.invalidate(); // 外部歌词已到位，取消还在路上的在线取词
             IslandGlass.note("external lrc lines=" + times.length);
             return times.length;
         } catch (Throwable t) {
@@ -1449,73 +2131,60 @@ final class IslandLyrics {
         }
     }
 
-    private static synchronized void parse(String lrc) {
+    /** 新解析入口：主 LRC + 翻译 LRC（QQ / 网易 / 酷狗），统一交给 PortLrc。 */
+    private static synchronized void parseWithTrans(String lrc, String trans) {
         rawLrc = lrc == null ? "" : lrc;
-        ArrayList<Long> ts = new ArrayList<>();
-        ArrayList<String> tx = new ArrayList<>();
-        ArrayList<String> raws = new ArrayList<>();
-        for (String raw : lrc.split("\n")) {
-            String s = raw.trim();
-            if (!s.startsWith("[")) continue;
-            int end = s.indexOf(']');
-            if (end <= 1) continue;
-            String stamp = s.substring(1, end);
-            if (stamp.contains(":")) {
-                try {
-                    String[] p = stamp.split(":");
-                    long ms = (long) (Long.parseLong(p[0]) * 60000
-                            + Float.parseFloat(p[1]) * 1000);
-                    String text = s.substring(end + 1).trim();
-                    if (!text.isEmpty()) {
-                        ts.add(ms);
-                        tx.add(text);
-                        raws.add(text);
-                    }
-                } catch (Throwable ignored) {
-                }
+        rawTrans = trans == null ? "" : trans;
+        PortLrc pl = PortLrc.parse(rawLrc, rawTrans.isEmpty() ? null : rawTrans);
+        applyParsed(pl);
+    }
+
+    private static synchronized void parse(String lrc) {
+        parseWithTrans(lrc, null);
+    }
+
+    private static void applyParsed(PortLrc pl) {
+        if (pl == null || pl.lines.length == 0) {
+            times = new long[0];
+            texts = new String[0];
+            transTexts = new String[0];
+            endTimes = new long[0];
+            singEnds = new long[0];
+        } else {
+            int n = pl.lines.length;
+            long[] t = new long[n];
+            String[] tx = new String[n];
+            String[] tr = new String[n];
+            long[] en = new long[n];
+            long[] se = new long[n];
+            for (int i = 0; i < n; i++) {
+                PortLrc.Line line = pl.lines[i];
+                t[i] = line.time;
+                tx[i] = line.text == null ? "" : line.text;
+                tr[i] = line.trans == null ? "" : line.trans;
+                en[i] = line.endMs;
+                se[i] = line.singEndMs;
             }
-        }
-        times = new long[ts.size()];
-        texts = tx.toArray(new String[0]);
-        for (int i = 0; i < times.length; i++) times[i] = ts.get(i);
-        // 增强型 LRC 的 <mm:ss.xx> 逐字标记
-        long[][] wst = new long[times.length][];
-        int[][] wcm = new int[times.length][];
-        for (int i = 0; i < texts.length; i++) {
-            String raw = raws.get(i);
-            if (raw.indexOf('<') < 0) continue;
-            ArrayList<Long> a = new ArrayList<>();
-            ArrayList<Integer> b = new ArrayList<>();
-            StringBuilder sb = new StringBuilder();
-            int p = 0;
-            while (p < raw.length()) {
-                int lt = raw.indexOf('<', p);
-                if (lt >= 0) sb.append(raw, p, lt);
-                if (lt < 0) break;
-                int gt = raw.indexOf('>', lt);
-                if (gt < 0) break;
-                String tag = raw.substring(lt + 1, gt);
-                try {
-                    String[] q = tag.split(":");
-                    long wms = (long) (Long.parseLong(q[0]) * 60000 + Float.parseFloat(q[1]) * 1000);
-                    a.add(wms);
-                    b.add(sb.length());
-                } catch (Throwable ignored) {
-                }
-                p = gt + 1;
-            }
-            if (a.size() > 1) {
-                wst[i] = new long[a.size()];
-                wcm[i] = new int[b.size()];
-                for (int k = 0; k < a.size(); k++) {
-                    wst[i][k] = a.get(k);
-                    wcm[i][k] = b.get(k);
-                }
-                texts[i] = sb.toString().trim();
-            }
+            times = t;
+            texts = tx;
+            transTexts = tr;
+            endTimes = en;
+            singEnds = se;
         }
         lineIdx = -1;
         rebuildLineSet();
+    }
+
+    private static synchronized boolean applyDoc(LyricDoc doc, String expectKey) {
+        return applyDoc(doc, expectKey, -1L);
+    }
+
+    private static synchronized boolean applyDoc(LyricDoc doc, String expectKey, long epoch) {
+        if (doc == null || doc.lrc == null || doc.lrc.trim().isEmpty()) return false;
+        if (epoch >= 0L && !LyricEpoch.isCurrent(epoch)) return false;
+        if (expectKey != null && !expectKey.equals(key)) return false;
+        parseWithTrans(doc.lrc, doc.trans);
+        return times.length > 0;
     }
 
     /** 用当前歌词的全部行重建"标题像歌词"的判断集合。 */
@@ -1547,6 +2216,37 @@ final class IslandLyrics {
         return lineSet.contains(s);
     }
 
+    /**
+     * 把当前句 / 下一句的翻译同步到 lineTrans / nextTrans（给显示层用）。
+     * 与 PortHooks / IslandTemplate 的取值规则一致：桥广播的 bLine / bNext 非空时优先用它们。
+     */
+    private static void syncTransForDisplay(int idx) {
+        try {
+            String shownLine = bLine != null && !bLine.isEmpty() ? bLine : lineText;
+            String shownNext = bNext != null && !bNext.isEmpty() ? bNext : nextText;
+            lineTrans = shownLine == null || shownLine.isEmpty() ? "" : transFor(shownLine, idx);
+            nextTrans = shownNext == null || shownNext.isEmpty() ? "" : transFor(shownNext, idx + 1);
+        } catch (Throwable t) {
+            lineTrans = "";
+            nextTrans = "";
+        }
+    }
+
+    private static String transFor(String shown, int hint) {
+        if (shown == null || shown.isEmpty()) return "";
+        if (hint >= 0 && hint < texts.length && shown.equals(texts[hint])) {
+            return transAt(hint);
+        }
+        for (int i = 0; i < texts.length; i++) {
+            if (shown.equals(texts[i])) return transAt(i);
+        }
+        return "";
+    }
+
+    private static String transAt(int i) {
+        return i >= 0 && i < transTexts.length && transTexts[i] != null ? transTexts[i] : "";
+    }
+
     private static String get(String url) throws Exception {
         return getRef(url, "https://music.163.com/");
     }
@@ -1557,10 +2257,20 @@ final class IslandLyrics {
 
     private static String getRef(String url, String referer, String ua) throws Exception {
         try {
-            return get0(url, referer, ua, false);
+            return open(url, null, null, referer, ua, false);
         } catch (javax.net.ssl.SSLException e) {
             IslandGlass.note("ssl retry (relaxed) for host=" + hostOf(url));
-            return get0(url, referer, ua, true);
+            return open(url, null, null, referer, ua, true);
+        }
+    }
+
+    /** QQ musicu 等 JSON POST 接口；同样挂到 LyricEpoch 上，换歌时断开旧连接。 */
+    private static String postJson(String url, String body, String referer) throws Exception {
+        try {
+            return open(url, body, "application/json; charset=utf-8", referer, UA_WEB, false);
+        } catch (javax.net.ssl.SSLException e) {
+            IslandGlass.note("ssl retry (relaxed) for host=" + hostOf(url));
+            return open(url, body, "application/json; charset=utf-8", referer, UA_WEB, true);
         }
     }
 
@@ -1572,7 +2282,8 @@ final class IslandLyrics {
         }
     }
 
-    private static String get0(String url, String referer, String ua, boolean relaxed) throws Exception {
+    private static String open(String url, String body, String contentType, String referer,
+                               String ua, boolean relaxed) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         if (relaxed && c instanceof javax.net.ssl.HttpsURLConnection) {
             javax.net.ssl.HttpsURLConnection h = (javax.net.ssl.HttpsURLConnection) c;
@@ -1593,18 +2304,42 @@ final class IslandLyrics {
             } catch (Throwable ignored) {
             }
         }
-        c.setConnectTimeout(6000);
-        c.setReadTimeout(6000);
-        c.setRequestProperty("User-Agent", ua);
-        c.setRequestProperty("Referer", referer);
-        InputStream in = c.getInputStream();
-        ByteArrayOutputStream bo = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-        in.close();
-        c.disconnect();
-        return bo.toString("UTF-8");
+        LyricEpoch.track(c);
+        try {
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(7000);
+            c.setRequestProperty("User-Agent", ua);
+            c.setRequestProperty("Referer", referer);
+            c.setRequestProperty("Accept", "application/json, text/plain, */*");
+            if (body != null) {
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type",
+                        contentType == null ? "application/json; charset=utf-8" : contentType);
+                byte[] out = body.getBytes("UTF-8");
+                c.setFixedLengthStreamingMode(out.length);
+                java.io.OutputStream os = c.getOutputStream();
+                os.write(out);
+                os.flush();
+                os.close();
+            }
+            int code = c.getResponseCode();
+            if (code == 405 || code == 429) throw new java.io.IOException("rate limited http=" + code);
+            if (code < 200 || code >= 300) throw new java.io.IOException("http " + code);
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+            return bo.toString("UTF-8");
+        } finally {
+            LyricEpoch.untrack(c);
+            try {
+                c.disconnect();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static String pickNum(String json, String field) {

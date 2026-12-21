@@ -20,6 +20,8 @@ import android.view.WindowInsets;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -37,6 +39,8 @@ public final class PortHooks {
     private static final Map<ViewGroup, Slot> LEFT = new WeakHashMap<>();
     private static final Map<ViewGroup, Slot> RIGHT = new WeakHashMap<>();
     private static final Map<View, Float> HIDDEN = new WeakHashMap<>();
+    /** 300–900 显式字重的 Typeface 缓存（key = 字重 + 是否斜体）。 */
+    private static final Map<String, Typeface> TYPEFACES = new HashMap<>();
 
     private static boolean installed;
     private static volatile XposedModule MODULE;
@@ -342,17 +346,53 @@ public final class PortHooks {
         }
     }
 
-    private static void styleText(TextView tv, float sizeDp, boolean marquee) {
-        int w = PortConfig.weight();
+    /**
+     * 300–900 显式字重：Typeface.create(base, weight, italic)；失败/不支持返回 null，
+     * 由调用方回退到旧的 0/1/2 族名字重或旧 typeface。
+     */
+    private static Typeface weightedTypeface(int weight, boolean italic) {
+        int w = Math.max(300, Math.min(900, weight));
+        String key = w + (italic ? "i" : "n");
+        synchronized (TYPEFACES) {
+            Typeface hit = TYPEFACES.get(key);
+            if (hit != null) {
+                return hit;
+            }
+        }
+        try {
+            Typeface base = Typeface.create("sans-serif", Typeface.NORMAL);
+            Typeface tf = Typeface.create(base, w, italic);
+            if (tf != null) {
+                synchronized (TYPEFACES) {
+                    TYPEFACES.put(key, tf);
+                }
+                return tf;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * @param weight 0 = 沿用旧 island_tpl_weight(0/1/2) 的字重族名；300..900 = 显式覆盖
+     * @param colorOverride 0 = 沿用旧 island_tpl_color 逻辑；否则 ARGB int
+     */
+    private static void styleText(TextView tv, float sizeDp, boolean marquee, int weight, int colorOverride) {
+        int oldW = PortConfig.weight();
         int style = PortConfig.italic() ? Typeface.ITALIC : Typeface.NORMAL;
-        String family = w == 2 ? "sans-serif-black" : w == 1 ? "sans-serif-medium" : "sans-serif";
-        Typeface tf = Typeface.create(family, style);
-        if (!tf.equals(tv.getTypeface())) {
+        Typeface tf = weight > 0 ? weightedTypeface(weight, style == Typeface.ITALIC) : null;
+        if (tf == null) {
+            String family = oldW == 2 ? "sans-serif-black" : oldW == 1 ? "sans-serif-medium" : "sans-serif";
+            tf = Typeface.create(family, style);
+        }
+        if (tf != null && !tf.equals(tv.getTypeface())) {
             tv.setTypeface(tf);
         }
         float sx = Conf.flag("island_tpl_narrow", false) ? 0.94f : 1f;
         if (Math.abs(tv.getTextScaleX() - sx) > 0.001f) tv.setTextScaleX(sx);
-        int color = PortConfig.color() == 1 ? 0xFFD0D0D0 : 0xFFFFFFFF;
+        int color = colorOverride != 0
+                ? colorOverride
+                : (PortConfig.color() == 1 ? 0xFFD0D0D0 : 0xFFFFFFFF);
         if (tv.getCurrentTextColor() != color) {
             tv.setTextColor(color);
         }
@@ -487,15 +527,44 @@ public final class PortHooks {
         String line = blank ? "" : currentLine();
         String next = blank ? "" : nextLine();
         boolean on = PortConfig.enabled() && (!line.isEmpty() || !title.isEmpty());
+        // 双语翻译：仅在开关打开且当前句真有翻译时占用 bottom（优先于下一句）；否则完全走旧逻辑
+        String trans = "";
+        if (PortConfig.showTrans() && !blank) {
+            String t = IslandLyrics.lineTrans;
+            if (t != null) {
+                // bottom 槽是单行 TextView：换行折成空格，空/纯空白视为没有翻译
+                trans = t.replace('\n', ' ').replace('\r', ' ').trim();
+            }
+        }
+        boolean transReady = !trans.isEmpty() && !line.isEmpty();
+        boolean lTopLyric;
+        boolean lBottomLyric;
         String[] l;
         if (PortConfig.mode() == 1) {
             l = new String[]{line, next};
+            lTopLyric = true;
+            lBottomLyric = true;
         } else {
-            l = texts(PortConfig.leftMode(), title, artist, album, line, next);
+            int leftMode = PortConfig.leftMode();
+            l = texts(leftMode, title, artist, album, line, next);
+            lTopLyric = leftMode == 7;
+            lBottomLyric = leftMode == 7;
         }
-        String[] r = texts(PortConfig.rightMode(), title, artist, album, line, next);
-        apply(LEFT, l[0], l[1], on, true, true);
-        apply(RIGHT, r[0], r[1], on, false, false);
+        boolean lBottomTrans = false;
+        if (lBottomLyric && transReady) {
+            l[1] = trans;
+            lBottomTrans = true;
+        }
+        int rightMode = PortConfig.rightMode();
+        String[] r = texts(rightMode, title, artist, album, line, next);
+        boolean rTopLyric = rightMode == 7;
+        boolean rBottomTrans = false;
+        if (rTopLyric && transReady) {
+            r[1] = trans;
+            rBottomTrans = true;
+        }
+        apply(LEFT, l[0], l[1], on, true, true, lTopLyric, lBottomLyric, lBottomTrans);
+        apply(RIGHT, r[0], r[1], on, false, false, rTopLyric, rTopLyric, rBottomTrans);
         long now = System.currentTimeMillis();
         if (now - lastPosLog > 5000L) {
             lastPosLog = now;
@@ -505,7 +574,8 @@ public final class PortHooks {
         }
     }
 
-    private static void apply(Map<ViewGroup, Slot> map, String top, String bottom, boolean on, boolean fit, boolean left) {
+    private static void apply(Map<ViewGroup, Slot> map, String top, String bottom, boolean on, boolean fit,
+                              boolean left, boolean topLyric, boolean bottomLyric, boolean bottomTrans) {
         for (Map.Entry<ViewGroup, Slot> e : map.entrySet()) {
             ViewGroup g = e.getKey();
             Slot s = e.getValue();
@@ -548,19 +618,34 @@ public final class PortHooks {
                     }
                 }
                 layoutBox(g, s, left);
-                styleText(s.top, PortConfig.fontDp(), PortConfig.scroll() && top.equals(currentLine()));
-                styleText(s.bottom, PortConfig.fontDp() * PortConfig.lineScale(), false);
+                float mainDp = PortConfig.fontDp();
+                float lineDp = mainDp * PortConfig.lineScale();
+                // 翻译行字号 ≤ 0.85× 主行，且不超过现有下一句的字号，避免把盒子撑大
+                float transDp = Math.min(mainDp * 0.85f, lineDp);
+                int mainWeight = PortConfig.weightMain();
+                boolean bottomIsTrans = bottomTrans && !bottom.isEmpty();
+                styleText(s.top, mainDp, PortConfig.scroll() && top.equals(currentLine()),
+                        topLyric ? mainWeight : 0,
+                        topLyric ? PortConfig.colorMain() : 0);
+                if (bottomIsTrans) {
+                    styleText(s.bottom, transDp, false, PortConfig.weightSub(), PortConfig.colorTrans());
+                } else {
+                    styleText(s.bottom, lineDp, false,
+                            bottomLyric ? mainWeight : 0,
+                            bottomLyric ? PortConfig.colorUnsung() : 0);
+                }
                 if (!TextUtils.equals(String.valueOf(s.top.getText()), top)) {
                     s.top.setText(top);
                     s.top.setSelected(false);
-                    animate(s.top);
+                    animate(s.top, false);
                 }
                 if (!TextUtils.equals(String.valueOf(s.bottom.getText()), bottom)) {
                     s.bottom.setText(bottom);
                     s.bottom.setSelected(false);
-                    animate(s.bottom);
+                    animate(s.bottom, true);
                 }
-                if (fit) {
+                // 翻译行是新增内容：即使右栏原本不走 fitText，也要保证它不溢出/撑宽
+                if (fit || bottomIsTrans) {
                     fitText(s.bottom, s.width);
                 }
                 s.top.setVisibility(top.isEmpty() ? View.GONE : View.VISIBLE);
@@ -709,35 +794,110 @@ public final class PortHooks {
         return Math.max(dp(g.getContext(), 32), w);
     }
 
-    private static void animate(TextView tv) {
+    /** 把上一轮动画可能残留的 alpha/位移/缩放归零（只动 View 属性，不碰 marquee）。 */
+    private static void resetMotion(TextView tv) {
+        tv.setAlpha(1f);
+        tv.setTranslationX(0f);
+        tv.setTranslationY(0f);
+        tv.setScaleX(1f);
+        tv.setScaleY(1f);
+    }
+
+    /** 旧 island_tpl_anim(0/1/2) 的三档行为，原样保留。 */
+    private static void legacyAnimate(TextView tv) {
         int anim = PortConfig.anim();
-        tv.animate().cancel();
         if (anim == 0) {
-            tv.setAlpha(1f);
-            tv.setTranslationY(0f);
-            tv.setScaleX(1f);
-            tv.setScaleY(1f);
+            resetMotion(tv);
             return;
         }
-        float dy = 0f;
         float scale = 1f;
         long dur;
         if (anim == 1) {
-            dy = 6f;
             dur = 110L;
         } else if (anim == 2) {
-            dy = 12f;
             dur = 180L;
         } else {
             scale = 0.94f;
             dur = 280L;
         }
+        float dy = anim == 1 ? 6f : anim == 2 ? 12f : 0f;
+        resetMotion(tv);
         tv.setAlpha(0f);
         tv.setTranslationY(dy);
         tv.setScaleX(scale);
         tv.setScaleY(scale);
-        tv.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+        tv.animate().setStartDelay(0L).setInterpolator(null)
+                .alpha(1f).translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
                 .setDuration(dur).start();
+    }
+
+    /**
+     * 歌词切换动画：island_tpl_anim_mode=0 时完全沿用旧三档；1..8 为 Phase 1 的
+     * TextView 轻量动画（3D 自绘 / 纵向滚屏 / wipe 揭幕不做）。
+     * @param bottom 是否是下方槽（双语错峰时它延迟约 22% 开始）
+     */
+    private static void animate(TextView tv, boolean bottom) {
+        int mode = PortConfig.animMode();
+        tv.animate().cancel();
+        if (mode == PortConfig.ANIM_LEGACY) {
+            legacyAnimate(tv);
+            return;
+        }
+        // 先清掉上一轮残留，再按分支只设置需要的属性
+        resetMotion(tv);
+        tv.animate().setStartDelay(0L).setInterpolator(null);
+        float d = tv.getResources().getDisplayMetrics().density;
+        switch (mode) {
+            case PortConfig.ANIM_NONE:
+                return;
+            case PortConfig.ANIM_CROSS_FADE:
+                tv.setAlpha(0f);
+                tv.animate().alpha(1f).setDuration(220L).start();
+                return;
+            case PortConfig.ANIM_SLIDE_UP:
+                tv.setAlpha(0f);
+                tv.setTranslationY(8f * d);
+                tv.animate().alpha(1f).translationY(0f).setDuration(240L).start();
+                return;
+            case PortConfig.ANIM_SLIDE_DOWN:
+                tv.setAlpha(0f);
+                tv.setTranslationY(-8f * d);
+                tv.animate().alpha(1f).translationY(0f).setDuration(240L).start();
+                return;
+            case PortConfig.ANIM_SLIDE_LEFT:
+                // 单个 TextView 没法同时画旧句离开：新句从右侧推入，旧句被直接替换（近似横向推入）
+                tv.setAlpha(0f);
+                tv.setTranslationX(16f * d);
+                tv.animate().alpha(1f).translationX(0f).setDuration(240L).start();
+                return;
+            case PortConfig.ANIM_SPRING_SCALE:
+                tv.setAlpha(0f);
+                tv.setScaleX(0.94f);
+                tv.setScaleY(0.94f);
+                tv.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setInterpolator(new OvershootInterpolator(1.8f))
+                        .setDuration(360L).start();
+                return;
+            case PortConfig.ANIM_STAGGER: {
+                long dur = 260L;
+                long delay = bottom ? (long) (dur * 0.22f) : 0L;
+                tv.setAlpha(0f);
+                tv.setTranslationY(8f * d);
+                tv.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(delay).setDuration(dur).start();
+                return;
+            }
+            case PortConfig.ANIM_FOCUS:
+                tv.setAlpha(0f);
+                tv.setScaleX(0.97f);
+                tv.setScaleY(0.97f);
+                tv.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .setDuration(280L).start();
+                return;
+            default:
+                legacyAnimate(tv);
+        }
     }
 
     private static void hideVendorText(ViewGroup g, Slot mine) {

@@ -4,7 +4,7 @@ package com.vos.iosbar;
 public final class StatusState {
     public String time = "9:41";
     public String date = "";
-    public String netType = "";          // 当前数据卡制式：5G / 4G / 3G / 2G
+    public String netType = "";          // 当前数据卡制式：5GA / 5G / 4G / 3G / 2G（原始值，显示映射在绘制时做）
     public String carrier = "";
     public int battery = 100;
     public boolean charging = false;

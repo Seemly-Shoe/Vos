@@ -291,17 +291,18 @@ public final class BarRenderer {
             }
             // iOS order, right to left: battery, Wi-Fi, 5G, signal. 5G sits
             // to the right of the bars and uses the bold face like the system.
-            String label = (s.netType && st.mobileData && !st.wifi
-                    && st.netType != null && !st.netType.isEmpty()) ? st.netType : null;
+            String label = (s.netType && st.mobileData && !st.wifi)
+                    ? NetLabel.display(st.netType) : "";
+            if (label.isEmpty()) label = null;
             if (st.simCount > 0 && st.mobileData) {
                 boolean dual = st.simCount >= 2;
                 float cw = (dual ? 25.2f : 22.76f) * u;
                 float gap = 5.5f;
                 float labelW = 0f;
+                float labelSize = 13.5f * u;
                 if (label != null) {
                     p.setTypeface(tfBold);
-                    p.setTextSize(13.5f * u);
-                    labelW = p.measureText(label);
+                    labelW = netLabelWidth(p, label, labelSize);
                 }
                 // With 5G, reserve its width between the bars and the battery.
                 float rightEdge = label != null
@@ -323,14 +324,16 @@ public final class BarRenderer {
                 }
                 if (label != null && signalDrawn) {
                     p.setColor(fg);
-                    p.setTextSize(13.5f * u);
+                    p.setTextSize(labelSize);
                     p.setTextAlign(Paint.Align.RIGHT);
                     if (!s.darkIcons) p.setShadowLayer(1.8f * u, 0f, 0.6f * u, 0x70000000);
                     float lr = cursor - 5.5f * u;
                     RectF labelRect = new RectF(lr - labelW, cy - 8f * u, lr, cy + 8f * u);
                     if (!avoided(labelRect, s)) {
-                        c.drawText(label, lr, cy - (p.ascent() + p.descent()) / 2f, p);
+                        drawNetLabel(c, p, label, lr, cy, labelSize, labelW, fg);
                     }
+                    p.setTextAlign(Paint.Align.RIGHT);
+                    p.setTextSize(labelSize);
                     p.clearShadowLayer();
                 }
             }
@@ -346,6 +349,51 @@ public final class BarRenderer {
      * next to our slightly larger icons.
      */
     static final float INSET = 36f;
+
+    // 5GA: full-size "5G" + baseline-aligned small "A" (72% size, 3% em gap).
+    static final float FIVE_GA_SUB_SCALE = 0.72f;
+    static final float FIVE_GA_GAP_RATIO = 0.03f;
+
+    static boolean isFiveGa(String v) {
+        return "5GA".equalsIgnoreCase(v) || "5G-A".equalsIgnoreCase(v);
+    }
+
+    /**
+     * Width of a network label; the draw path below uses the same proportions,
+     * and the signal/battery gap reserves exactly this width.
+     */
+    static float netLabelWidth(Paint p, String v, float size) {
+        if (v == null) return 0f;
+        p.setTextSize(size);
+        if (!isFiveGa(v)) return p.measureText(v);
+        float wMain = p.measureText("5G");
+        p.setTextSize(size * FIVE_GA_SUB_SCALE);
+        float wSub = p.measureText("A");
+        p.setTextSize(size);
+        return wMain + size * FIVE_GA_GAP_RATIO + wSub;
+    }
+
+    /** Right-aligned label ending at {@code right}; 5GA splits into "5G" + small "A". */
+    private static void drawNetLabel(Canvas c, Paint p, String v, float right, float cy,
+                                     float size, float labelW, int fg) {
+        p.setColor(fg);
+        if (!isFiveGa(v)) {
+            p.setTextSize(size);
+            p.setTextAlign(Paint.Align.RIGHT);
+            c.drawText(v, right, cy - (p.ascent() + p.descent()) / 2f, p);
+            return;
+        }
+        p.setTextSize(size);
+        float wMain = p.measureText("5G");
+        float baseY = cy - (p.ascent() + p.descent()) / 2f;
+        float startX = right - labelW;
+        p.setTextAlign(Paint.Align.LEFT);
+        c.drawText("5G", startX, baseY, p);
+        p.setTextSize(size * FIVE_GA_SUB_SCALE);
+        c.drawText("A", startX + wMain + size * FIVE_GA_GAP_RATIO, baseY, p);
+        p.setTextSize(size);
+        p.setTextAlign(Paint.Align.RIGHT);
+    }
 
     private static boolean avoided(RectF r, BarStyle s) {
         return s.avoid != null && RectF.intersects(r, s.avoid);
