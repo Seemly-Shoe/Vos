@@ -188,6 +188,8 @@ final class IosBarView extends View {
                 Math.max(h / 54f, Math.max(1f, effW) / 419.3f));
         float timeX = BarRenderer.INSET * u - (padded ? gapL : 0f);
         if (timeX < 3f * u) timeX = 3f * u;
+        timeX = Math.max(2f * u,
+                timeX + Conf.number("sb_time_shift", 0, -24, 24) * u);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTypeface(tfBold);
         paint.setTextSize(17f * u);

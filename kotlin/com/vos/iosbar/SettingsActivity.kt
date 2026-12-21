@@ -148,7 +148,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.11"
+private const val VERSION = "v4.12"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1335,6 +1335,12 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     var dnd by remember { mutableStateOf(Remote.flag("sys_dnd", false)) }
     var fastChargeIcon by remember { mutableStateOf(Remote.flag("fast_charge_icon", true)) }
     var locArrow by remember { mutableStateOf(Remote.flag("sys_location", true)) }
+    var sbWifiFirst by remember { mutableStateOf(Remote.flag("sb_wifi_first", false)) }
+    var sbIslandHide by remember { mutableStateOf(Remote.flag("sb_island_hide_signal", false)) }
+    var sbRightShift by remember { mutableFloatStateOf(Remote.number("sb_right_shift", 0, 0, 40).toFloat()) }
+    var sbTimeShift by remember { mutableFloatStateOf(Remote.number("sb_time_shift", 0, -24, 24).toFloat()) }
+    var sbCarrierShift by remember { mutableFloatStateOf(Remote.number("sb_carrier_shift", 0, -24, 24).toFloat()) }
+    var sbCarrierSize by remember { mutableFloatStateOf(Remote.number("sb_carrier_size", 16, 10, 22).toFloat()) }
 
     Group(colors = colors) {
         SwitchRow("仿 iOS 状态栏", "左边时钟、右边信号与电量；关掉立即回到系统原样", enabled, ready) { v ->
@@ -1376,6 +1382,68 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
         SwitchRow("快充电池图标", "快充时显示黄色白边大闪电；关掉后用原来的白色小闪电", fastChargeIcon, ready && enabled) { v ->
             if (Remote.put("fast_charge_icon", if (v) "1" else "0")) fastChargeIcon = v
         }
+    }
+
+    Group(title = "位置微调", colors = colors) {
+        SliderBlock(
+            title = "时间左右移动",
+            summary = "只平移左边的时间，原子岛和右侧图标不动",
+            valueText = "${sbTimeShift.roundToInt()} dp",
+            pos = sbTimeShift,
+            range = -24f..24f,
+            steps = 47,
+            enabled = ready && enabled,
+            onChange = { sbTimeShift = it },
+            onFinish = { Remote.put("sb_time_shift", sbTimeShift.roundToInt().toString()) },
+            onReset = { sbTimeShift = 0f; Remote.put("sb_time_shift", "0") },
+        )
+        Divider()
+        SliderBlock(
+            title = "右侧图标左移",
+            summary = "信号、WiFi、制式与电池一起往左平移；0 = 默认位置",
+            valueText = "${sbRightShift.roundToInt()} dp",
+            pos = sbRightShift,
+            range = 0f..40f,
+            steps = 39,
+            enabled = ready && enabled,
+            onChange = { sbRightShift = it },
+            onFinish = { Remote.put("sb_right_shift", sbRightShift.roundToInt().toString()) },
+            onReset = { sbRightShift = 0f; Remote.put("sb_right_shift", "0") },
+        )
+        Divider()
+        SwitchRow("WiFi 排在信号前", "打开后 WiFi 在信号左边；关闭时保持信号在前", sbWifiFirst, ready && enabled) { v ->
+            if (Remote.put("sb_wifi_first", if (v) "1" else "0")) sbWifiFirst = v
+        }
+        Divider()
+        SwitchRow("岛展开时隐藏信号组", "岛盖住信号/WiFi/制式时整组隐藏，岛收起恢复", sbIslandHide, ready && enabled) { v ->
+            if (Remote.put("sb_island_hide_signal", if (v) "1" else "0")) sbIslandHide = v
+        }
+        Divider()
+        SliderBlock(
+            title = "锁屏运营商位置",
+            summary = "锁屏时 SIM 卡名称左右移动",
+            valueText = "${sbCarrierShift.roundToInt()} dp",
+            pos = sbCarrierShift,
+            range = -24f..24f,
+            steps = 47,
+            enabled = ready && enabled,
+            onChange = { sbCarrierShift = it },
+            onFinish = { Remote.put("sb_carrier_shift", sbCarrierShift.roundToInt().toString()) },
+            onReset = { sbCarrierShift = 0f; Remote.put("sb_carrier_shift", "0") },
+        )
+        Divider()
+        SliderBlock(
+            title = "锁屏运营商字号",
+            summary = "锁屏时 SIM 卡名称的大小",
+            valueText = "${sbCarrierSize.roundToInt()} dp",
+            pos = sbCarrierSize,
+            range = 10f..22f,
+            steps = 11,
+            enabled = ready && enabled,
+            onChange = { sbCarrierSize = it },
+            onFinish = { Remote.put("sb_carrier_size", sbCarrierSize.roundToInt().toString()) },
+            onReset = { sbCarrierSize = 16f; Remote.put("sb_carrier_size", "16") },
+        )
     }
 
     NetLabelGroup(colors = colors, ready = ready, enabled = ready && enabled && netType)

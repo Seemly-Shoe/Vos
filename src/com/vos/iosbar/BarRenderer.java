@@ -145,8 +145,11 @@ public final class BarRenderer {
         p.setTextAlign(Paint.Align.LEFT);
         boolean clockNoShadow = !"0".equals(Conf.get("clock_no_shadow", "1"));
         if (!s.darkIcons && !clockNoShadow) p.setShadowLayer(2.2f * u, 0f, 0.8f * u, 0x70000000);
-        float timeX = s.timeX > 0 ? s.timeX : INSET * u - s.insetLeft;
-        if (timeX < 3f * u) timeX = 3f * u;
+        float clockBaseX = s.timeX > 0 ? s.timeX : INSET * u - s.insetLeft;
+        if (clockBaseX < 3f * u) clockBaseX = 3f * u;
+        // 时间左右移动（dp；只平移左侧时间及定位箭头，岛/右侧不动）
+        float timeShift = Conf.number("sb_time_shift", 0, -24, 24) * u;
+        float timeX = Math.max(2f * u, clockBaseX + timeShift);
         float timeW = p.measureText(st.time);
         // 灵动岛展开时时间不再直接消失：先往左让，实在放不下就等比缩小到放得下
         float drawX = timeX;
@@ -175,12 +178,14 @@ public final class BarRenderer {
         RectF drawRect = new RectF(drawX, cy - 9f * u, drawX + timeW, cy + 9f * u);
         if (s.rightOnly && s.carrier != null && !s.carrier.isEmpty()) {
             p.setTypeface(tfBold);
-            p.setTextSize(16f * u);
+            float cSize = Conf.number("sb_carrier_size", 16, 10, 22);
+            float cShift = Conf.number("sb_carrier_shift", 0, -24, 24) * u;
+            p.setTextSize(cSize * u);
             p.setTextScaleX(1f);
             p.setTextAlign(Paint.Align.LEFT);
             p.setColor(fg);
             if (!s.darkIcons) p.setShadowLayer(2.2f * u, 0f, 0.8f * u, 0x70000000);
-            c.drawText(s.carrier, timeX,
+            c.drawText(s.carrier, Math.max(2f * u, clockBaseX + cShift),
                     cy - (p.ascent() + p.descent()) / 2f, p);
             p.clearShadowLayer();
         }
@@ -242,6 +247,9 @@ public final class BarRenderer {
         // to our 419.3-unit canvas that is 32u on both sides, not a copy of the
         // iPhone's raw point value.
         float right = width - INSET * u + s.insetRight;
+        // 右侧图标整体左移（dp，0 = 默认位置）
+        float rightShift = Conf.number("sb_right_shift", 0, 0, 40) * u;
+        right -= rightShift;
         if (right > width - 2f * u) right = width - 2f * u;
         float bw = 32.4f * u;
         float bh = 15.2f * u;
@@ -276,12 +284,38 @@ public final class BarRenderer {
                 signalLeft = planeCx - 8f * u;
             }
         } else {
-            if (st.wifi) {
-                float wh = 14.4f * u;
-                float ww = wh * WifiAssets.aspect(st.wifiLevel, s.darkIcons);
+            boolean wifiFirst = Conf.flag("sb_wifi_first", false);
+            boolean islandHide = Conf.flag("sb_island_hide_signal", false);
+            float wh = 14.4f * u;
+            float ww = st.wifi ? wh * WifiAssets.aspect(st.wifiLevel, s.darkIcons) : 0f;
+            // iOS order, right to left: battery, Wi-Fi, 5G, signal. 5G sits
+            // to the right of the bars and uses the bold face like the system.
+            String label = (s.netType && st.mobileData && !st.wifi)
+                    ? NetLabel.display(st.netType) : "";
+            if (label.isEmpty()) label = null;
+            boolean hasSignal = st.simCount > 0 && st.mobileData;
+            boolean dual = st.simCount >= 2;
+            float cw = (dual ? 25.2f : 22.76f) * u;
+            float gap = 5.5f;
+            float labelW = 0f;
+            float labelSize = 13.5f * u;
+            if (hasSignal && label != null) {
+                p.setTypeface(tfBold);
+                labelW = netLabelWidth(p, label, labelSize);
+            }
+            // 岛遮挡时隐藏整组（信号 + 网络标 + WiFi），岛收起恢复（开关，默认关）
+            boolean hideGroup = false;
+            if (islandHide && s.avoid != null) {
+                float totalW = (st.wifi ? 5.5f * u + ww : 0f)
+                        + (hasSignal ? (label != null ? 11f * u + labelW : gap * u) + cw : 0f);
+                if (totalW > 0f) {
+                    RectF grp = new RectF(cursor - totalW, cy - 10f * u, cursor, cy + 10f * u);
+                    hideGroup = RectF.intersects(grp, s.avoid);
+                }
+            }
+            if (!wifiFirst && st.wifi && !hideGroup) {
                 float wx = cursor - 5.5f * u - ww;
-                RectF wf = new RectF(wx, cy - wh / 2f,
-                        wx + ww, cy + wh / 2f);
+                RectF wf = new RectF(wx, cy - wh / 2f, wx + ww, cy + wh / 2f);
                 if (!avoided(wf, s)) {
                     if (!WifiAssets.draw(c, wf, st.wifiLevel, s.darkIcons)) {
                         drawWifi(c, wx, cy - 5.5f * u, u, fg, st.wifiLevel);
@@ -289,28 +323,13 @@ public final class BarRenderer {
                     cursor = wx;
                 }
             }
-            // iOS order, right to left: battery, Wi-Fi, 5G, signal. 5G sits
-            // to the right of the bars and uses the bold face like the system.
-            String label = (s.netType && st.mobileData && !st.wifi)
-                    ? NetLabel.display(st.netType) : "";
-            if (label.isEmpty()) label = null;
-            if (st.simCount > 0 && st.mobileData) {
-                boolean dual = st.simCount >= 2;
-                float cw = (dual ? 25.2f : 22.76f) * u;
-                float gap = 5.5f;
-                float labelW = 0f;
-                float labelSize = 13.5f * u;
-                if (label != null) {
-                    p.setTypeface(tfBold);
-                    labelW = netLabelWidth(p, label, labelSize);
-                }
+            if (hasSignal && !hideGroup) {
                 // With 5G, reserve its width between the bars and the battery.
                 float rightEdge = label != null
                         ? cursor - 5.5f * u - labelW - 5.5f * u
                         : cursor - gap * u;
                 float cx = rightEdge - cw;
-                RectF signalRect = new RectF(cx, cy - 10f * u,
-                        cx + cw, cy + 10f * u);
+                RectF signalRect = new RectF(cx, cy - 10f * u, cx + cw, cy + 10f * u);
                 boolean signalDrawn = !avoided(signalRect, s);
                 if (signalDrawn) {
                     signalLeft = cx;
@@ -336,10 +355,21 @@ public final class BarRenderer {
                     p.setTextSize(labelSize);
                     p.clearShadowLayer();
                 }
+                if (wifiFirst) cursor = cx;
+            }
+            if (wifiFirst && st.wifi && !hideGroup) {
+                float wx = cursor - 5.5f * u - ww;
+                RectF wf = new RectF(wx, cy - wh / 2f, wx + ww, cy + wh / 2f);
+                if (!avoided(wf, s)) {
+                    if (!WifiAssets.draw(c, wf, st.wifiLevel, s.darkIcons)) {
+                        drawWifi(c, wx, cy - 5.5f * u, u, fg, st.wifiLevel);
+                    }
+                    cursor = wx;
+                }
             }
         }
-        drawStatusIcons(c, signalLeft > 0 ? signalLeft : cursor, cy, u, fg, st,
-                s.sysIconMask, s.avoid);
+        float iconRight = signalLeft > 0f ? Math.min(signalLeft, cursor) : cursor;
+        drawStatusIcons(c, iconRight, cy, u, fg, st, s.sysIconMask, s.avoid);
         }
     }
 
