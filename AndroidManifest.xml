@@ -18,6 +18,14 @@
         android:theme="@style/AppTheme">
 
         <activity android:name=".DetailActivity" android:exported="false" />
+        <!-- 七合一编辑器宿主：反射调用参考控制中心（classes2.dex）的
+             com.doubao.hidecelltype.SevenEditor.open(Activity)；页面自绘，不要 ActionBar。 -->
+        <activity
+            android:name=".CcEditorActivity"
+            android:exported="false"
+            android:label="七合一编辑"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
@@ -44,9 +52,18 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- 通知岛设置页：从我们的 COUI 设置页以显式 Intent 打开，不提供 LAUNCHER 入口 -->
+
         <provider
             android:name="io.github.libxposed.service.XposedProvider"
             android:authorities="com.vos.iosbar.XposedService"
+            android:exported="true" />
+
+        <!-- 参考控制中心（classes2.dex）的 SettingsProvider：authority 已等长替换为我们自己的，
+             读写本应用本地 SharedPreferences("settings")；无权限检查，供 SystemUI/插件进程 call("get")。 -->
+        <provider
+            android:name="com.doubao.hidecelltype.SettingsProvider"
+            android:authorities="com.vos.iosbar.controlcenter.set"
             android:exported="true" />
     </application>
 </manifest>

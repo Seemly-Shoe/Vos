@@ -24,9 +24,36 @@ public class ModuleEntry extends ModuleMain {
             Log.w(TAG, "module assets init failed", t);
         }
         Conf.init(this, processName);
+        // 参考控制中心的音乐小组件动画修复：参考 ApiEntry 在 onModuleLoaded 也调一次（线程 context ClassLoader）
+        if (processName != null && processName.startsWith("com.vivo.musicwidgetmix")) {
+            try {
+                CcRef.installMusicWidget(this,
+                        Thread.currentThread().getContextClassLoader(), "com.vivo.musicwidgetmix");
+            } catch (Throwable t) {
+                Log.w(TAG, "cc musicwidget install failed", t);
+            }
+        }
     }
 
     @Override public void onPackageLoaded(PackageLoadedParam param) {
+        String pkg0 = param.getPackageName();
+        // 参考控制中心 / 音乐小组件：每次包回调都尝试（不判断 isFirstPackage，避免漏掉 systemui 进程里
+        // 后加载的 plugin 包以及插件的后续回调）。CcRef 内部幂等、全 try/catch；classes2 未注入时只记日志。
+        if ("com.vivo.musicwidgetmix".equals(pkg0)) {
+            try {
+                CcRef.installMusicWidget(this, param.getDefaultClassLoader(), pkg0);
+            } catch (Throwable t) {
+                Log.w(TAG, "cc musicwidget install failed", t);
+            }
+            return;
+        }
+        if (SYSUI.equals(pkg0) || PLUGIN.equals(pkg0)) {
+            try {
+                CcRef.install(this, param.getDefaultClassLoader(), pkg0);
+            } catch (Throwable t) {
+                Log.w(TAG, "cc install failed pkg=" + pkg0, t);
+            }
+        }
         if (!param.isFirstPackage()) return;
         String pkg = param.getPackageName();
         // The atom island lives in the vivo plugin package, in its own :island
@@ -48,14 +75,6 @@ public class ModuleEntry extends ModuleMain {
                 Log.e(TAG, "island hooks failed", t);
                 IslandGlass.always("island hooks failed: " + t);
             }
-            // 控制中心定制：插件主进程（非 :island）里尝试装 QS overlay（Phase 1，默认关闭）
-            if (PLUGIN.equals(pkg) && !processName.endsWith(":island")) {
-                try {
-                    ControlCenter.install(this, param.getDefaultClassLoader(), pkg);
-                } catch (Throwable t) {
-                    Log.w(TAG, "cc install failed", t);
-                }
-            }
             return;
         }
         if (!SYSUI.equals(pkg)) return;
@@ -70,12 +89,6 @@ public class ModuleEntry extends ModuleMain {
             // plugin classloader, so the glass hooks must live here too.
             IslandGlass.install(this, param.getDefaultClassLoader());
             new IosStatusBar(this).install(param.getDefaultClassLoader());
-            // 控制中心定制（Phase 1，默认关闭；按类名容错，找不到类只记日志）
-            try {
-                ControlCenter.install(this, param.getDefaultClassLoader(), pkg);
-            } catch (Throwable t) {
-                Log.w(TAG, "cc install failed", t);
-            }
             LyricBridge.start();
             Log.i(TAG, "status bar hooks installed");
         } catch (Throwable t) {
