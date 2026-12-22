@@ -2,7 +2,7 @@
 
 仿 iOS 状态栏 + 原子岛样式 / 歌词 / 通知的 LSPosed 模块，面向 vivo / iQOO OriginOS 7（Android 17，1216×2463 目标结构）。
 
-当前版本：**v4.12**（versionCode 414）
+当前版本：**v4.13**（versionCode 415）
 
 > 修改 SystemUI 有风险。请先确认能在 LSPosed 中停用模块；因使用本模块造成的系统异常、数据丢失等问题由使用者自行承担。
 

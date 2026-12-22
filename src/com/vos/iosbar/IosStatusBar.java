@@ -101,21 +101,29 @@ final class IosStatusBar {
                 // 关掉状态栏功能时把系统原来的时钟/图标还原
                 restoreNative();
             }
+        syncNormalBarVisibility();
+        main.postDelayed(this, 1000);
+        }
+    };
+
+    /** 锁屏时普通状态栏让位给 kgBar；解锁后尽快显示（visTick 每 150ms 检查一次）。 */
+    private void syncNormalBarVisibility() {
         IosBarView b = bar;
-        if (b != null) {
-            // On the lock screen the dedicated kgBar owns the status bar. The normal
-            // PhoneStatusBarView bar stays attached underneath, so hide it while locked
-            // or its clock overlaps the dual-SIM carrier drawn by kgBar.
-            int want = enabled && !offHard && !isKeyguardShowing() ? View.VISIBLE : View.GONE;
-            if (b.getVisibility() != want) {
-                    b.setVisibility(want);
-                    IslandGlass.always("sbar vis=" + (want == View.VISIBLE ? "V" : "G")
-                            + " on=" + on + " streak=" + offStreak
-                            + " d=" + lastDState + " inter=" + lastInteractive
-                            + " en=" + enabled);
-                }
-            }
-            main.postDelayed(this, 1000);
+        if (b == null) return;
+        int want = enabled && !screenOffHard && !isKeyguardShowing() ? View.VISIBLE : View.GONE;
+        if (b.getVisibility() != want) {
+            b.setVisibility(want);
+            IslandGlass.always("sbar vis=" + (want == View.VISIBLE ? "V" : "G")
+                    + " streak=" + offStreak + " d=" + lastDState
+                    + " inter=" + lastInteractive + " kg=" + isKeyguardShowing()
+                    + " en=" + enabled);
+        }
+    }
+
+    private final Runnable visTick = new Runnable() {
+        @Override public void run() {
+            syncNormalBarVisibility();
+            main.postDelayed(this, 150);
         }
     };
 
@@ -562,6 +570,9 @@ final class IosStatusBar {
             // The keyguard bar invalidates and actually draws once per second only while
             // KeyguardStatusBarView is visible. On the desktop it is not drawn at all, so a
             // freshness timestamp is stable there (no periodic VISIBLE/GONE toggling).
+            // 解锁后 KeyguardStatusBarView 立刻不再显示：用 isShown 立即判为“不在锁屏”，
+            // 不再等 2.5 秒新鲜期（以前解锁进桌面后状态栏要等 2 秒多才出来）。
+            if (kgFrame == null || !kgFrame.isShown()) return false;
             return android.os.SystemClock.uptimeMillis() - kgDrawnAt < 2500L;
         } catch (Throwable ignored) {
             return false;
@@ -1272,6 +1283,8 @@ final class IosStatusBar {
         bar.post(this::syncLayout);
         main.removeCallbacks(maintain);
         main.post(maintain);
+        main.removeCallbacks(visTick);
+        main.post(visTick);
         main.removeCallbacks(watchdog);
         main.postDelayed(watchdog, 600);
         Log.i(TAG, "attached to status bar, h=" + view.getHeight()
@@ -1524,9 +1537,24 @@ final class IosStatusBar {
         }
     }
 
+    private static void resetFit(View v) {
+        if (v == null) return;
+        try {
+            v.setTranslationX(0f);
+            v.setTranslationY(0f);
+            v.setClipBounds(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void restoreNative() {
         showAll(statusIcons);
         if (statusIcons == null) show(sysIcons);
+        // 关闭仿 iOS 状态栏时，把之前为 iOS 排版做的平移/裁剪还原，
+        // 否则原生状态栏图标带着旧偏移，岛挤压时 WiFi 会和 5G 制式文字重叠。
+        resetFit(statusIcons);
+        resetFit(notifIcons);
+        resetFit(notifArea);
         if (battery != null) {
             battery.setAlpha(1f);
             show(battery);
