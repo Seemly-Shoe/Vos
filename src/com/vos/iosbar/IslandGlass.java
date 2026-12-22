@@ -49,7 +49,7 @@ final class IslandGlass {
     }
 
     /** 不管诊断开关，直接写一行（只用在一次性的结构 dump 上）。 */
-    static final String BUILD = "v4.13";
+    static final String BUILD = "v4.14";
 
     /** 两个落盘点：外部目录不行就写插件自己的外部私有目录。 */
     private static void writeLog(String line) {
@@ -115,9 +115,12 @@ final class IslandGlass {
         }
     }
 
+    private static XposedModule sModule;
+
     static void install(XposedModule module, ClassLoader cl) {
         if (installed) return;
         installed = true;
+        sModule = module;
         boot();
         on = Conf.flag("island_glass_on", true);
         final String proc = android.app.Application.getProcessName();
@@ -1039,7 +1042,6 @@ final class IslandGlass {
 
     private static void scanText(android.view.View v, int d) {
         if (d > 16 || v.getVisibility() != android.view.View.VISIBLE) return;
-        if (belongsToNotify(v)) return; // 通知岛卡片跳过反色
         if (v.getTag() == PortHooks.CUSTOM_COLOR_TAG) {
             // 用户自定义颜色的歌词文字：不要反色，否则屏幕上颜色和选的对不上
             clearTextInvert(v);
@@ -1047,6 +1049,11 @@ final class IslandGlass {
         }
         String name = idName(v);
         if ("menu_media".equals(name) || "album_view".equals(name)) return; // 图标、专辑封面保持原色
+        if (belongsToNotify(v) && skipNotifyInvert(v)) {
+            // 通知岛自带底的卡片 / 带底文字：不反色；之前加过反色层的要还原
+            clearInvertTree(v);
+            return;
+        }
         if (v instanceof android.widget.TextView || isProgress(v)
                 || (v instanceof android.widget.ImageView && "iv_menu_item".equals(name))) {
             if (!INVERTED.containsKey(v)) {
@@ -1058,6 +1065,51 @@ final class IslandGlass {
         if (v instanceof android.view.ViewGroup) {
             android.view.ViewGroup g = (android.view.ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) scanText(g.getChildAt(i), d + 1);
+        }
+    }
+
+    /** 递归清理子树里的反色层。 */
+    private static void clearInvertTree(android.view.View v) {
+        if (v == null) return;
+        clearTextInvert(v);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) clearInvertTree(g.getChildAt(i));
+        }
+    }
+
+    /**
+     * 通知岛（com.joelau.notifyisland）是否不参与反色：
+     * - 「自定义原子岛背景」开 → 卡片自带深色底 + 白字，整棵跳过（读不到开关时也按跳过处理，保持旧行为）
+     * - 关 → 只有没有自带底的文字才跟着玻璃亮度反色（白底翻深字、深底保持白字）；
+     *   带底色的 TextView（未读角标、按钮）跳过；容器继续往下扫。
+     */
+    private static boolean skipNotifyInvert(android.view.View v) {
+        int cb = notifyCustomBg();
+        if (cb != 0) return true; // 1 = 开；-1 = 读不到，保守跳过
+        if (v instanceof android.widget.TextView) {
+            return v.getBackground() != null;
+        }
+        return false;
+    }
+
+    private static android.content.SharedPreferences notifyPrefs;
+    private static long notifyPrefsAt;
+
+    /** 1 = 自定义原子岛背景开，0 = 关，-1 = 读不到。 */
+    private static int notifyCustomBg() {
+        try {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (notifyPrefs == null || now - notifyPrefsAt > 2000L) {
+                XposedModule m = sModule;
+                if (m == null) return -1;
+                notifyPrefs = m.getRemotePreferences("notify_island");
+                notifyPrefsAt = now;
+            }
+            if (notifyPrefs == null) return -1;
+            return notifyPrefs.getBoolean("custom_bg", false) ? 1 : 0;
+        } catch (Throwable t) {
+            return -1;
         }
     }
 
