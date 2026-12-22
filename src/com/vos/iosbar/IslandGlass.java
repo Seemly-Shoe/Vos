@@ -49,7 +49,7 @@ final class IslandGlass {
     }
 
     /** 不管诊断开关，直接写一行（只用在一次性的结构 dump 上）。 */
-    static final String BUILD = "v4.14";
+    static final String BUILD = "v4.15";
 
     /** 两个落盘点：外部目录不行就写插件自己的外部私有目录。 */
     private static void writeLog(String line) {

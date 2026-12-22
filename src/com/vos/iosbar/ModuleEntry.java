@@ -48,6 +48,14 @@ public class ModuleEntry extends ModuleMain {
                 Log.e(TAG, "island hooks failed", t);
                 IslandGlass.always("island hooks failed: " + t);
             }
+            // 控制中心定制：插件主进程（非 :island）里尝试装 QS overlay（Phase 1，默认关闭）
+            if (PLUGIN.equals(pkg) && !processName.endsWith(":island")) {
+                try {
+                    ControlCenter.install(this, param.getDefaultClassLoader(), pkg);
+                } catch (Throwable t) {
+                    Log.w(TAG, "cc install failed", t);
+                }
+            }
             return;
         }
         if (!SYSUI.equals(pkg)) return;
@@ -62,6 +70,12 @@ public class ModuleEntry extends ModuleMain {
             // plugin classloader, so the glass hooks must live here too.
             IslandGlass.install(this, param.getDefaultClassLoader());
             new IosStatusBar(this).install(param.getDefaultClassLoader());
+            // 控制中心定制（Phase 1，默认关闭；按类名容错，找不到类只记日志）
+            try {
+                ControlCenter.install(this, param.getDefaultClassLoader(), pkg);
+            } catch (Throwable t) {
+                Log.w(TAG, "cc install failed", t);
+            }
             LyricBridge.start();
             Log.i(TAG, "status bar hooks installed");
         } catch (Throwable t) {
