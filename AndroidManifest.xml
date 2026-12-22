@@ -59,10 +59,11 @@
             android:authorities="com.vos.iosbar.XposedService"
             android:exported="true" />
 
-        <!-- 参考控制中心（classes2.dex）的 SettingsProvider：authority 已等长替换为我们自己的，
-             读写本应用本地 SharedPreferences("settings")；无权限检查，供 SystemUI/插件进程 call("get")。 -->
+        <!-- 控制中心定制的偏好读取提供者：供 SystemUI/插件/musicwidgetmix 进程以
+             content://com.vos.iosbar.controlcenter.set call("get") 读取本地 SharedPreferences("settings")。
+             用本模块自己的类（classes.dex），不在应用启动时依赖 classes2.dex 的参考 Provider。 -->
         <provider
-            android:name="com.doubao.hidecelltype.SettingsProvider"
+            android:name=".CcSettingsProvider"
             android:authorities="com.vos.iosbar.controlcenter.set"
             android:exported="true" />
     </application>
