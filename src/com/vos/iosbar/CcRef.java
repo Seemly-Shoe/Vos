@@ -66,8 +66,8 @@ public final class CcRef {
 
     // 每个驱动 hook 只装一次（同进程里 systemui/plugin 两个包回调可能都来，各自 ClassLoader 都试）
     private static volatile boolean hookedContainerAtt;
-    private static volatile boolean hookedCenterTouch;
-    private static volatile boolean hookedShadeTouch;
+    private static volatile boolean hookedStatusLayout;
+    private static volatile boolean crashLoggerHooked;
 
     // 反射类缓存（只缓存成功结果）
     private static volatile Class<?> cHq;
@@ -126,6 +126,8 @@ public final class CcRef {
 
         StringBuilder sb = new StringBuilder("install pkg=").append(pkg)
                 .append(" cl=").append(hostCl == null ? "null" : hostCl.getClass().getSimpleName());
+        // 开始日志先写（若参考 install 在进程里把宿主带崩，日志能看出是走到哪一步；每进程只写一次）
+        logThrottled("begin", "install begin pkg=" + pkg + " proc=" + android.app.Application.getProcessName(), 30000L);
 
         // 1) HideQsButtons.install(XposedInterface, ClassLoader, String)
         try {
@@ -189,10 +191,10 @@ public final class CcRef {
             sb.append(" PluginBar=!").append(shortEx(t));
         }
 
-        // 4) 驱动 hook（只此 3 个；其他交给参考类自己的 hook）
+        // 4) 驱动 hook：只在 QS 容器附着 / 状态图标容器布局时触发 scanRoot（与参考 LeftIcons 的触发一致），
+        //    不再在每次触摸 dispatch 时扫描（原触摸驱动容易在复杂手势下反复重入）。
         hookContainerAttached(module, hostCl, sb);
-        hookTouch(module, hostCl, CLS_CENTER, "drive.center", sb, true);
-        hookTouch(module, hostCl, CLS_SHADE, "drive.shade", sb, false);
+        hookStatusIconLayout(module, hostCl, sb);
 
         log(sb.toString());
     }
@@ -263,29 +265,28 @@ public final class CcRef {
     }
 
     /**
-     * hook 触摸入口：先扫 scanRoot（200ms 节流），再 proceed（不改返回值）。
-     * before=true 时先扫再 proceed（QSCenterWindowView / NotificationShadeWindowView 均如此）。
+     * 参考的扫描触发：它在 StatusIconContainer#onLayout 后调 Core.afterContainerLayout → LeftIcons →
+     * HideQsButtons.scanRoot。我们照这个时机触发（after proceed，200ms 节流），不拦截触摸、不改返回值。
      */
-    private static void hookTouch(XposedModule module, ClassLoader hostCl, String clsName,
-                                  String label, StringBuilder sb, boolean isCenter) {
-        if (isCenter ? hookedCenterTouch : hookedShadeTouch) {
-            sb.append(" ").append(label).append("=cached");
+    private static void hookStatusIconLayout(XposedModule module, ClassLoader hostCl, StringBuilder sb) {
+        if (hookedStatusLayout) {
+            sb.append(" drive.layout=cached");
             return;
         }
         try {
-            Class<?> c = load(clsName, hostCl);
+            Class<?> c = load("com.android.systemui.statusbar.phone.StatusIconContainer", hostCl);
             if (c == null) {
-                sb.append(" ").append(label).append("=-");
+                sb.append(" drive.layout=-");
                 return;
             }
-            // 只接受目标类自己声明的方法（NSV / QSCenterWindowView 都自己覆写了 dispatchTouchEvent；
-            // 若某 ROM 没覆写则跳过，绝不回退去 hook ViewGroup#dispatchTouchEvent）
-            Method dt = declaredMethod(c, "dispatchTouchEvent", MotionEvent.class);
-            if (dt == null) {
-                sb.append(" ").append(label).append("=0");
+            Method ol = declaredMethod(c, "onLayout",
+                    boolean.class, int.class, int.class, int.class, int.class);
+            if (ol == null) {
+                sb.append(" drive.layout=0");
                 return;
             }
-            module.hook(dt).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(ol).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object r = chain.proceed();
                 try {
                     Object self = chain.getThisObject();
                     if (self instanceof View) {
@@ -294,13 +295,46 @@ public final class CcRef {
                     }
                 } catch (Throwable ignored) {
                 }
-                return chain.proceed();
+                return r;
             });
-            if (isCenter) hookedCenterTouch = true;
-            else hookedShadeTouch = true;
-            sb.append(" ").append(label).append("=1");
+            hookedStatusLayout = true;
+            sb.append(" drive.layout=1");
         } catch (Throwable t) {
-            sb.append(" ").append(label).append("=!").append(shortEx(t));
+            sb.append(" drive.layout=!").append(shortEx(t));
+        }
+    }
+
+    /**
+     * 给当前进程挂一个未捕获异常记录器：Java 崩溃栈写进 island-diag.log 的 `!!CRASH ...` 行，
+     * 然后再交给原来的 handler（进程照常退出）。用来定位「没有日志」的 SystemUI/插件崩溃。
+     */
+    public static void installCrashLogger(String proc) {
+        if (crashLoggerHooked) return;
+        crashLoggerHooked = true;
+        try {
+            final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+            final String p = proc == null ? "?" : proc;
+            Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                try {
+                    String st = Log.getStackTraceString(e);
+                    if (st.length() > 8000) st = st.substring(0, 8000) + "\n...(truncated)";
+                    IslandGlass.always("!!CRASH proc=" + p + " thread=" + (t == null ? "?" : t.getName())
+                            + "\n" + st);
+                } catch (Throwable ignored) {
+                }
+                if (prev != null) {
+                    try {
+                        prev.uncaughtException(t, e);
+                        return;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
         }
     }
 
