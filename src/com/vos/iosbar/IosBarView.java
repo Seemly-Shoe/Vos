@@ -25,8 +25,10 @@ final class IosBarView extends View {
     private boolean enabled = true;
     private boolean rightOnly = false;
     private boolean keyguard = false;
-    /** true = 控制中心/通知栏顶部的 overlay 实例（可见性由 IosStatusBar/QShadeBar 控制）。 */
+    /** true = 控制中心/通知栏顶部的 overlay 实例（可见性/位置由 QShadeBar 控制）。 */
     private boolean overlay = false;
+    /** overlay 内容左右额外内缩（px）：避让控制中心右上角 +/电源按钮 */
+    private float overlayGuardL = 0f, overlayGuardR = 0f;
     private String carrierText = "";
     /** Optional callback invoked after this bar actually draws a frame (used by the lock-screen bar). */
     volatile Runnable onDrawn;
@@ -112,6 +114,16 @@ final class IosBarView extends View {
     }
 
     boolean isOverlayMode() { return overlay; }
+
+    /** 控制中心 overlay 内容左右避让（px，正值=内容向内缩，避开 +/⏻ 按钮）。 */
+    void setOverlayGuards(float left, float right) {
+        float l = Math.max(0f, left), r = Math.max(0f, right);
+        if (Math.abs(l - overlayGuardL) > 0.5f || Math.abs(r - overlayGuardR) > 0.5f) {
+            overlayGuardL = l;
+            overlayGuardR = r;
+            invalidate();
+        }
+    }
 
     int getTintColor() { return tintColor; }
 
@@ -594,11 +606,11 @@ final class IosBarView extends View {
             baseWidth = w;
         }
         if (overlay) {
-            // overlay 在控制中心窗口顶部：不做主状态栏那套「岛展开把栏推下去」的位移补偿
+            // overlay 定位在 vivo 控制中心状态栏行上（QShadeBar 用 translationY 定位）：
+            // 不做主状态栏那套 baseLayoutY 位移补偿，也不重置 translationY。
             baseHeight = h;
             baseWidth = w;
             barShifted = false;
-            if (getTranslationY() != 0f) setTranslationY(0f);
         } else {
             int[] ploc = new int[2];
             getLocationOnScreen(ploc);
@@ -614,7 +626,11 @@ final class IosBarView extends View {
 
         int fg;
         boolean dark;
-        if (colorMode == 1) {
+        if (overlay) {
+            // 控制中心背景是深灰（截图 fg=#ff000000 黑字看不清）：控制中心里固定白字白图标
+            fg = 0xFFFFFFFF;
+            dark = false;
+        } else if (colorMode == 1) {
             fg = 0xFFFFFFFF;
             dark = false;
         } else if (colorMode == 2) {
@@ -653,8 +669,14 @@ final class IosBarView extends View {
         // overlay 强制透明背景（bg 设置只给主状态栏用），免得在黑底/渐变上再叠一层
         BarStyle style = BarStyle.ofStatusBar(layoutH, netType, overlay ? 0 : bgMode, fg, dark);
         style.u = u;
-        style.insetLeft = insetL;
-        style.insetRight = insetR;
+        if (overlay) {
+            // overlay 避让 +/⏻：正值向内缩，insetLeft/insetRight 取负号才能把内容推离边缘
+            style.insetLeft = insetL - overlayGuardL;
+            style.insetRight = insetR - overlayGuardR;
+        } else {
+            style.insetLeft = insetL;
+            style.insetRight = insetR;
+        }
         float[] vOffs = {0f, 1.5f, 3f, -1.5f};
         boolean islandShown = !overlay && (sIslandActive || (islandView != null && islandView.isShown()
                 && islandView.getWidth() > 0));
