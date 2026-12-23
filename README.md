@@ -2,7 +2,7 @@
 
 仿 iOS 状态栏 + 原子岛样式 / 歌词 / 通知的 LSPosed 模块，面向 vivo / iQOO OriginOS 7（Android 17，1216×2463 目标结构）。
 
-当前版本：**v4.18**（versionCode 420）
+当前版本：**v4.19**（versionCode 421）
 
 > 修改 SystemUI 有风险。请先确认能在 LSPosed 中停用模块；因使用本模块造成的系统异常、数据丢失等问题由使用者自行承担。
 
@@ -14,7 +14,6 @@
 - 左侧时间（跟随系统 12 / 24 小时制）、可选时钟显示秒；定位箭头（有应用使用定位时显示，可在「状态栏」里关闭）
 - 网络标：支持 5GA（小号 A）、5G/4G 显示文字自定义（状态栏 → 网络标文字），可关闭网络标
 - 位置微调：时间左右移动、右侧图标左移、WiFi/信号换位、岛展开时隐藏信号组、锁屏 SIM 名称位置与字号
-- 控制中心定制（移植自「优化状态栏」，已获作者授权）：右侧工具栏在控制中心 / 音乐卡片 / 七合一之间切换；七合一磁贴可编辑（76 种、顺序 / 数量 / 颜色）；iOS 按压高光与跟手形变；原生音乐卡片与二级页定制；头部 ＋/⏻、隐藏多余按钮、连接组 2×2 圆盘
 - 右侧单卡 / 双卡信号、5G / 4G 等制式文字、Wi‑Fi、电池（代码矢量绘制，随亮暗自动切换）
 - 充电显示 vivo 风格电量；快充时显示黄色白边大闪电（可在「状态栏」里关闭）
 - 锁屏左侧显示 SIM 卡名称（单卡名称 / 双卡 `卡1|卡2`），锁屏隐藏原生重复内容
@@ -46,14 +45,14 @@
 - vivo / iQOO，OriginOS 7（Android 17）验证
 - Android 15+（minSdk 34；原子岛通知相关功能需 Android 15 / SDK 35+）
 - LSPosed（libxposed API 102，minApiVersion 101）
-- LSPosed 作用域勾选：`com.android.systemui`、`com.vivo.systemuiplugin`、`com.vivo.musicwidgetmix`
+- LSPosed 作用域勾选：`com.android.systemui`、`com.vivo.systemuiplugin`
 - 模块不写系统分区，不需要 root（除 LSPosed 自身要求）
 
 ## 安装
 
 1. 安装 Release 里的 APK。
 2. 打开 LSPosed → 模块 → 启用「Vos」。
-3. 作用域勾选「系统界面」「vivo 系统界面插件」和「vivo 音乐小组件」（`com.vivo.musicwidgetmix`，用于音乐卡片定制）。
+3. 作用域勾选「系统界面」和「vivo 系统界面插件」。
 4. 重启系统界面或重启手机。
 5. 打开「Vos」应用按需调整，设置改完即时生效。
 

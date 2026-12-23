@@ -20,6 +20,3 @@
 - **SF Symbols 渲染出的 PNG**（信号 / Wi‑Fi / 定位箭头 / 系统状态图标）— Copyright © Apple Inc.，仅用于个人、非商业测试，不得再分发。SVG 形状来自 https://github.com/brendanballon/sfsymbols-svg 。
 - **vivo OriginOS 素材**（双卡信号、Wi‑Fi 备用、电池参考）— 仅用于个人状态栏美化，不得再分发。
 
-## 控制中心定制（原样移植，已获作者授权）
-
-- **优化状态栏**（`com.doubao.hidecelltype`，酷安 ID 32685308）的「控制中心定制」功能按作者授权移植到本模块，以独立 dex 随 Release APK 分发；该部分不在本仓库源码内，作者未声明开源许可，版权归原作者所有。

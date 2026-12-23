@@ -26,8 +26,8 @@ android {
         applicationId = "com.vos.iosbar"
         minSdk = 34
         targetSdk = 37
-        versionCode = 420
-        versionName = "4.18"
+        versionCode = 421
+        versionName = "4.19"
     }
 
     signingConfigs {
