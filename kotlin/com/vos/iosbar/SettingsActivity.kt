@@ -148,7 +148,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.19"
+private const val VERSION = "v4.18"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -281,6 +281,7 @@ private enum class Tab(val title: String) {
 /** 二级页：功能入口与开源声明。 */
 private enum class Detail(val title: String) {
     StatusBar("状态栏"),
+    ControlCenter("控制中心"),
     Island("原子岛样式"),
     Lyrics("原子岛歌词"),
     NotifyIsland("原子岛通知"),
@@ -1209,6 +1210,12 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
     // 状态栏用库里自带的电池；原子岛与歌词用自绘线稿（同一套规格：1.75 线宽、圆头端点、无填充）
     val entries = listOf(
         FeatureEntry("状态栏", "总开关、时钟、电池字重与额外图标", CouiIcons.Filled.Battery, Detail.StatusBar),
+        FeatureEntry(
+            "控制中心",
+            "控制中心、音乐卡片、七合一磁贴与 iOS 互动",
+            ImageVector.vectorResource(R.drawable.ic_set_12_sliders),
+            Detail.ControlCenter,
+        ),
         FeatureEntry("原子岛样式", "玻璃材质、形状跟随与高级参数", ImageVector.vectorResource(R.drawable.ic_ui_island), Detail.Island),
         FeatureEntry("原子岛歌词", "左右显示、版式、滚动与切换动画", ImageVector.vectorResource(R.drawable.ic_ui_lyrics), Detail.Lyrics),
         FeatureEntry("原子岛通知", "消息、取件码、通话与充电上岛", CouiIcons.Filled.Bell, Detail.NotifyIsland),
@@ -1249,6 +1256,72 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
             if (index != matches.lastIndex) Divider(startIndent = dividerIndent)
         }
     }
+}
+
+// ---------- 控制中心（对接参考控制中心） ----------
+
+/**
+ * 控制中心设置页：5 个开关 + 七合一编辑入口。
+ *
+ * 参考 APK 的控制中心类（classes2.dex 注入）通过
+ * ContentResolver.call("content://com.vos.iosbar.controlcenter.set") 读取本应用本地
+ * SharedPreferences("settings")，所以这里直接读写同一份本地偏好（不走 Remote/config 组）。
+ * 默认值按参考：qs_custom_v2=true、qs_toolbar=true、ios_interaction=true、music_card_custom=false。
+ */
+@Composable
+private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var custom by remember { mutableStateOf(prefs.getBoolean("qs_custom_v2", true)) }
+    var toolbar by remember { mutableStateOf(prefs.getBoolean("qs_toolbar", true)) }
+    var ios by remember { mutableStateOf(prefs.getBoolean("ios_interaction", true)) }
+    var music by remember { mutableStateOf(prefs.getBoolean("music_card_custom", false)) }
+
+    Group(colors = colors) {
+        SwitchRow("控制中心定制", "关闭后控制中心恢复默认", custom, ready) { v ->
+            prefs.edit().putBoolean("qs_custom_v2", v).apply()
+            custom = v
+        }
+        Divider()
+        SwitchRow("右侧工具栏", "点右侧图标在控制中心、音乐卡片和七合一之间切换", toolbar, ready) { v ->
+            prefs.edit().putBoolean("qs_toolbar", v).apply()
+            toolbar = v
+        }
+        Divider()
+        SwitchRow(
+            "iOS互动效果",
+            "磁贴按压高光与跟手形变，包括音乐卡片和七合一二级页",
+            ios,
+            ready,
+        ) { v ->
+            prefs.edit().putBoolean("ios_interaction", v).apply()
+            ios = v
+        }
+        Divider()
+        SwitchRow("音乐卡片定制", "关闭后音乐卡片和二级页面恢复官方默认", music, ready) { v ->
+            prefs.edit().putBoolean("music_card_custom", v).apply()
+            music = v
+        }
+        Divider()
+        LinkRow(
+            title = "七合一编辑",
+            summary = "组合磁贴与排列顺序",
+            enabled = ready,
+            onClick = {
+                try {
+                    context.startActivity(Intent(context, CcEditorActivity::class.java))
+                } catch (t: Throwable) {
+                    android.util.Log.w("iOSBar", "open CcEditorActivity failed", t)
+                }
+            },
+        )
+    }
+
+    Footer(
+        text = "「控制中心定制」是总开关：关闭后右侧工具栏、七合一磁贴与 iOS 互动都不生效，系统控制中心保持原样。"
+            + "音乐卡片定制单独控制音乐卡片与二级页面外观；「七合一编辑」打开参考编辑器，改完点保存生效。",
+        color = colors.summary,
+    )
 }
 
 // ---------- 二级页外壳（照官方 DemoSettingsPage） ----------
@@ -1306,6 +1379,7 @@ private fun DetailPage(
         if (!ready && detail != Detail.Licenses) NotConnectedCard(colors)
             when (detail) {
                 Detail.StatusBar -> StatusDetail(colors, ready)
+                Detail.ControlCenter -> ControlCenterDetail(colors, ready)
                 Detail.Island -> IslandDetail(colors, ready)
                 Detail.Lyrics -> LyricsDetail(colors, ready)
                 Detail.NotifyIsland -> NotifyDetail(colors, ready, onOpenApps)

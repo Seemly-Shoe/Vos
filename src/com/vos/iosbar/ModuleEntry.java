@@ -24,14 +24,44 @@ public class ModuleEntry extends ModuleMain {
             Log.w(TAG, "module assets init failed", t);
         }
         Conf.init(this, processName);
+        // 让 SystemUI / 插件 / musicwidgetmix 的 Java 崩溃栈也能落到我们的日志里（island-diag.log 的 !!CRASH 行）
+        try {
+            CcRef.installCrashLogger(processName);
+        } catch (Throwable t) {
+            Log.w(TAG, "cc crash logger failed", t);
+        }
+        // 参考控制中心的音乐小组件动画修复：参考 ApiEntry 在 onModuleLoaded 也调一次（线程 context ClassLoader）
+        if (processName != null && processName.startsWith("com.vivo.musicwidgetmix")) {
+            try {
+                CcRef.installMusicWidget(this,
+                        Thread.currentThread().getContextClassLoader(), "com.vivo.musicwidgetmix");
+            } catch (Throwable t) {
+                Log.w(TAG, "cc musicwidget install failed", t);
+            }
+        }
     }
 
     @Override public void onPackageLoaded(PackageLoadedParam param) {
-        if (!param.isFirstPackage()) return;
         String pkg = param.getPackageName();
+        boolean islandProc = processName != null && processName.contains(":island");
+        // 音乐小组件（musicwidgetmix）：参考 WidgetAniFix，独立处理。
+        if ("com.vivo.musicwidgetmix".equals(pkg)) {
+            try {
+                CcRef.installMusicWidget(this, param.getDefaultClassLoader(), pkg);
+            } catch (Throwable t) {
+                Log.w(TAG, "cc musicwidget install failed", t);
+            }
+            return;
+        }
+        boolean ccPkg = !islandProc && (SYSUI.equals(pkg) || PLUGIN.equals(pkg));
+        if (!param.isFirstPackage()) {
+            // 非首个包回调：我们自己的 hook 已经装过；参考控制中心仍按参考 ApiEntry 的做法尝试（幂等）。
+            if (ccPkg) safeCcInstall(param, pkg);
+            return;
+        }
         // The atom island lives in the vivo plugin package, in its own :island
         // process — the module must be scoped there too.
-        if (PLUGIN.equals(pkg) || processName.endsWith(":island")) {
+        if (PLUGIN.equals(pkg) || (processName != null && processName.endsWith(":island"))) {
             Log.i(TAG, "island process hooks: " + processName + " pkg=" + pkg);
             try {
                 IslandBridge.install(this, param.getDefaultClassLoader());
@@ -48,6 +78,8 @@ public class ModuleEntry extends ModuleMain {
                 Log.e(TAG, "island hooks failed", t);
                 IslandGlass.always("island hooks failed: " + t);
             }
+            // 参考控制中心只在插件主进程（非 :island）安装；:island 进程装了会崩/无意义。
+            if (ccPkg) safeCcInstall(param, pkg);
             return;
         }
         if (!SYSUI.equals(pkg)) return;
@@ -66,6 +98,22 @@ public class ModuleEntry extends ModuleMain {
             Log.i(TAG, "status bar hooks installed");
         } catch (Throwable t) {
             Log.e(TAG, "install failed", t);
+        }
+        // 参考控制中心放在我们自己的 hook 之后安装：即使参考安装/运行出问题，也不影响状态栏/岛/歌词。
+        if (ccPkg) safeCcInstall(param, pkg);
+    }
+
+    private void safeCcInstall(PackageLoadedParam param, String pkg) {
+        try {
+            IslandGlass.always("cc entry proc=" + processName + " pkg=" + pkg);
+            CcRef.install(this, param.getDefaultClassLoader(), pkg);
+            IslandGlass.always("cc entry done pkg=" + pkg);
+        } catch (Throwable t) {
+            Log.w(TAG, "cc install failed pkg=" + pkg, t);
+            try {
+                IslandGlass.always("cc install failed pkg=" + pkg + " " + t);
+            } catch (Throwable ignored) {
+            }
         }
     }
 

@@ -18,6 +18,14 @@
         android:theme="@style/AppTheme">
 
         <activity android:name=".DetailActivity" android:exported="false" />
+        <!-- 七合一编辑器宿主：反射调用参考控制中心（classes2.dex）的
+             com.doubao.hidecelltype.SevenEditor.open(Activity)；页面自绘，不要 ActionBar。 -->
+        <activity
+            android:name=".CcEditorActivity"
+            android:exported="false"
+            android:label="七合一编辑"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
@@ -49,6 +57,14 @@
         <provider
             android:name="io.github.libxposed.service.XposedProvider"
             android:authorities="com.vos.iosbar.XposedService"
+            android:exported="true" />
+
+        <!-- 控制中心定制的偏好读取提供者：供 SystemUI/插件/musicwidgetmix 进程以
+             content://com.vos.iosbar.controlcenter.set call("get") 读取本地 SharedPreferences("settings")。
+             用本模块自己的类（classes.dex），不在应用启动时依赖 classes2.dex 的参考 Provider。 -->
+        <provider
+            android:name=".CcSettingsProvider"
+            android:authorities="com.vos.iosbar.controlcenter.set"
             android:exported="true" />
     </application>
 </manifest>
