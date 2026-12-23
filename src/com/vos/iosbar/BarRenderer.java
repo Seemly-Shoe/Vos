@@ -443,11 +443,21 @@ public final class BarRenderer {
             right = statusIcon(c, StatusAssets.ROTATION, right, size, gap, cy, fg, avoid);
         }
         if ((mask & 2) != 0 && st.headphones) {
-            // The system's own Bluetooth-headset icon: rune + battery bar.
-            int lv = st.headsetBattery >= 0 ? clamp(st.headsetBattery, 5, 100) : 100;
-            int q = Math.max(5, Math.min(100, Math.round(lv / 5f) * 5));
-            String name = String.format(Locale.US, "bt_%02d", q);
-            right = statusIcon(c, name, right, size, gap, cy, fg, avoid);
+            // 蓝牙耳机：有合法电量画 bt_XX（5% 一档），无电量画 bt.png（无电量图标）；
+            // 仅有线耳机（headphones 但非 headsetBt）画 headphones.png。
+            if (st.headsetBt) {
+                int b = st.headsetBattery;
+                if (b >= 0 && b <= 100) {
+                    int lv = clamp(b, 5, 100);
+                    int q = Math.max(5, Math.min(100, Math.round(lv / 5f) * 5));
+                    String name = String.format(Locale.US, "bt_%02d", q);
+                    right = statusIcon(c, name, right, size, gap, cy, fg, avoid);
+                } else {
+                    right = statusIcon(c, StatusAssets.BT, right, size, gap, cy, fg, avoid);
+                }
+            } else {
+                right = statusIcon(c, StatusAssets.HEADPHONES, right, size, gap, cy, fg, avoid);
+            }
         }
         if ((mask & 4) != 0 && st.alarm) {
             right = statusIcon(c, StatusAssets.ALARM, right, size, gap, cy, fg, avoid);

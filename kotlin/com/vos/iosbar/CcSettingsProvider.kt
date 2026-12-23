@@ -26,6 +26,7 @@ class CcSettingsProvider : ContentProvider() {
         return Bundle().apply {
             putBoolean("qs_custom_v2", p.getBoolean("qs_custom_v2", true))
             putBoolean("qs_toolbar", p.getBoolean("qs_toolbar", true))
+            putBoolean("qs_seven_on", p.getBoolean("qs_seven_on", true))
             putBoolean("ios_interaction", p.getBoolean("ios_interaction", true))
             putBoolean("music_card_custom", p.getBoolean("music_card_custom", false))
             putString("qs_seven_order", p.getString("qs_seven_order", "") ?: "")

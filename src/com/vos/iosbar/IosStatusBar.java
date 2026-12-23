@@ -52,6 +52,23 @@ final class IosStatusBar {
     static float shadeFraction() { return sFraction; }
     static volatile String debug = "";
 
+    // ---- 供 QShadeBar（控制中心顶部 overlay）读取主状态栏信息 ----
+    static IosStatusBar current() { return CURRENT; }
+
+    Context shadeContext() {
+        if (psbv != null) return psbv.getContext();
+        if (bar != null) return bar.getContext();
+        return null;
+    }
+
+    View batteryForTint() { return battery; }
+
+    IosBarView mainBarForTint() { return bar; }
+
+    int mainBarHeight() { return bar != null ? bar.getHeight() : 0; }
+
+    View psbvRootForShade() { return psbv != null ? psbv.getRootView() : null; }
+
     private long goneSince;
 
     /** 只回答一个问题：某一刻我们的状态栏是不是真的停止绘制了（每 200ms 查一次）。 */
@@ -232,6 +249,11 @@ final class IosStatusBar {
         hookShadeExpansion(cl);
         hookClockDraw(cl);
         hookClockTransition(cl);
+        try {
+            QShadeBar.install(module, cl);
+        } catch (Throwable t) {
+            Log.w(TAG, "shade bar install failed", t);
+        }
         Conf.subscribe(key -> main.post(this::reload));
         Log.i(TAG, "hooks installed");
     }
@@ -1182,7 +1204,7 @@ final class IosStatusBar {
             new java.util.HashMap<>();
 
     /** Cached field lookup: the appearance poll runs 10×/s on the UI thread. */
-    private static Field field(Object target, String name) {
+    static Field field(Object target, String name) {
         String key = target.getClass().getName() + "#" + name;
         Field f = FIELD_CACHE.get(key);
         if (f != null) return f;
@@ -1201,7 +1223,7 @@ final class IosStatusBar {
         return null;
     }
 
-    private static Integer readInt(Object target, String name) {
+    static Integer readInt(Object target, String name) {
         try {
             Field f = field(target, name);
             return f == null ? null : f.getInt(target);
@@ -1210,7 +1232,7 @@ final class IosStatusBar {
         }
     }
 
-    private static Float readFloat(Object target, String name) {
+    static Float readFloat(Object target, String name) {
         try {
             Field f = field(target, name);
             return f == null ? null : f.getFloat(target);
@@ -1307,6 +1329,7 @@ final class IosStatusBar {
             bar.reload();
             bar.setVisibility(enabled ? View.VISIBLE : View.GONE);
         }
+        QShadeBar.reloadIfAny();
         if (enabled) applyHide();
         else restoreNative();
     }

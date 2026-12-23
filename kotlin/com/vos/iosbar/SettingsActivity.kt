@@ -27,6 +27,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -148,7 +149,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.22"
+private const val VERSION = "v4.23"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -248,6 +249,7 @@ private fun DetailHost(detail: Detail, onBack: () -> Unit) {
     val colors = CouiPageDefaults.themeColors()
     var ready by remember { mutableStateOf(Remote.ready()) }
     var appsOpen by rememberSaveable { mutableStateOf(false) }
+    var editorOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         Remote.listen { ready = Remote.ready() }
         while (true) {
@@ -256,7 +258,9 @@ private fun DetailHost(detail: Detail, onBack: () -> Unit) {
             delay(1000)
         }
     }
-    if (appsOpen) {
+    if (editorOpen) {
+        SevenEditorPage(colors = colors, onBack = { editorOpen = false })
+    } else if (appsOpen) {
         NotifyAppsPage(colors = colors, onBack = { appsOpen = false })
     } else {
         DetailPage(
@@ -267,6 +271,7 @@ private fun DetailHost(detail: Detail, onBack: () -> Unit) {
             onRestart = {},
             onOpenProfile = {},
             onOpenApps = { appsOpen = true },
+            onOpenEditor = { editorOpen = true },
             onResult = { _, _ -> },
         )
     }
@@ -1212,7 +1217,7 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
         FeatureEntry("状态栏", "总开关、时钟、电池字重与额外图标", CouiIcons.Filled.Battery, Detail.StatusBar),
         FeatureEntry(
             "控制中心",
-            "控制中心、音乐卡片、七合一磁贴与 iOS 互动",
+            "工具栏、七合一磁贴、音乐卡片与 iOS 互动定制",
             ImageVector.vectorResource(R.drawable.ic_set_12_sliders),
             Detail.ControlCenter,
         ),
@@ -1261,36 +1266,58 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
 // ---------- 控制中心（对接参考控制中心） ----------
 
 /**
- * 控制中心设置页：5 个开关 + 七合一编辑入口。
+ * 控制中心设置页：本地 SharedPreferences("settings") 管 5 个开关 + 七合一磁贴开关 + 七合一编辑入口。
  *
- * 参考 APK 的控制中心类（classes2.dex 注入）通过
- * ContentResolver.call("content://com.vos.iosbar.controlcenter.set") 读取本应用本地
- * SharedPreferences("settings")，所以这里直接读写同一份本地偏好（不走 Remote/config 组）。
- * 默认值按参考：qs_custom_v2=true、qs_toolbar=true、ios_interaction=true、music_card_custom=false。
+ * 参考控制中心类（合并进主 classes.dex 的 com.doubao.hidecelltype.*）经 CcSettingsProvider
+ * （authority com.vos.iosbar.controlcenter.set）读取本应用本地 SharedPreferences("settings")，
+ * 所以这里直接读写同一份本地偏好（不走 Remote/config 组）。
+ * 默认值按参考：qs_custom_v2=true、qs_toolbar=true、ios_interaction=true、music_card_custom=false；
+ * qs_seven_on（七合一磁贴开关）默认 true。
  */
 @Composable
-private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
+private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean, onOpenEditor: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var custom by remember { mutableStateOf(prefs.getBoolean("qs_custom_v2", true)) }
     var toolbar by remember { mutableStateOf(prefs.getBoolean("qs_toolbar", true)) }
+    var sevenOn by remember { mutableStateOf(prefs.getBoolean("qs_seven_on", true)) }
     var ios by remember { mutableStateOf(prefs.getBoolean("ios_interaction", true)) }
     var music by remember { mutableStateOf(prefs.getBoolean("music_card_custom", false)) }
 
     Group(colors = colors) {
-        SwitchRow("控制中心定制", "关闭后控制中心恢复默认", custom, ready) { v ->
+        SwitchRow(
+            "控制中心定制",
+            "总开关；关闭后控制中心恢复系统默认",
+            custom,
+            ready,
+        ) { v ->
             prefs.edit().putBoolean("qs_custom_v2", v).apply()
             custom = v
         }
         Divider()
-        SwitchRow("右侧工具栏", "点右侧图标在控制中心、音乐卡片和七合一之间切换", toolbar, ready) { v ->
+        SwitchRow(
+            "右侧工具栏",
+            "点右侧图标在控制中心、音乐卡片和七合一之间切换",
+            toolbar,
+            ready,
+        ) { v ->
             prefs.edit().putBoolean("qs_toolbar", v).apply()
             toolbar = v
         }
         Divider()
         SwitchRow(
-            "iOS互动效果",
-            "磁贴按压高光与跟手形变，包括音乐卡片和七合一二级页",
+            "七合一磁贴",
+            "用七合一 2×2 圆盘替换控制中心的连接组磁贴；关闭后恢复系统磁贴",
+            sevenOn,
+            ready && custom,
+        ) { v ->
+            prefs.edit().putBoolean("qs_seven_on", v).apply()
+            sevenOn = v
+        }
+        Divider()
+        SwitchRow(
+            "iOS 互动效果",
+            "按压高光与跟手形变，覆盖磁贴、音乐卡片与七合一二级页",
             ios,
             ready,
         ) { v ->
@@ -1298,31 +1325,545 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
             ios = v
         }
         Divider()
-        SwitchRow("音乐卡片定制", "关闭后音乐卡片和二级页面恢复官方默认", music, ready) { v ->
+        SwitchRow(
+            "音乐卡片定制",
+            "关闭后音乐卡片与二级页面恢复官方默认",
+            music,
+            ready,
+        ) { v ->
             prefs.edit().putBoolean("music_card_custom", v).apply()
             music = v
         }
         Divider()
         LinkRow(
             title = "七合一编辑",
-            summary = "组合磁贴与排列顺序",
+            summary = "选择磁贴、排列顺序与图标颜色",
             enabled = ready,
-            onClick = {
-                try {
-                    context.startActivity(Intent(context, CcEditorActivity::class.java))
-                } catch (t: Throwable) {
-                    android.util.Log.w("iOSBar", "open CcEditorActivity failed", t)
-                }
-            },
+            onClick = onOpenEditor,
         )
     }
 
     Footer(
         text = "「控制中心定制」是总开关：关闭后右侧工具栏、七合一磁贴与 iOS 互动都不生效，系统控制中心保持原样。"
-            + "音乐卡片定制单独控制音乐卡片与二级页面外观；「七合一编辑」打开参考编辑器，改完点保存生效。",
+            + "音乐卡片定制单独生效；七合一编辑改完点「保存」后生效。",
         color = colors.summary,
     )
 }
+
+// ---------- 七合一编辑（COUI；读写本地 settings 偏好） ----------
+
+private val SEVEN_TILES: List<Pair<String, String>> = listOf(
+    "wifi" to "WLAN",
+    "hotspot" to "个人热点",
+    "cell" to "移动数据",
+    "location" to "定位服务",
+    "airplane" to "飞行模式",
+    "dnd" to "勿扰模式",
+    "power" to "省电模式",
+    "bluetooth" to "蓝牙",
+    "flashlight" to "手电筒",
+    "dark" to "深色模式",
+    "rotate" to "自动旋转",
+    "nfc" to "NFC",
+)
+
+private val SEVEN_TILE_KEYS: List<String> = SEVEN_TILES.map { it.first }
+
+private const val SEVEN_ORDER_KEY = "qs_seven_order"
+private const val SEVEN_COLORS_KEY = "qs_seven_disc_colors"
+private const val SEVEN_DEFAULT_ORDER = "wifi,hotspot,cell,location,airplane,dnd,power"
+
+/** 七合一磁贴色板（12 色 + 默认）：顺序按交付要求固定，写盘为 8 位大写 hex。 */
+private val SEVEN_PALETTE: List<Pair<String, Int>> = listOf(
+    "蓝" to (0xFF3B82F6.toInt()),
+    "绿" to (0xFF22C55E.toInt()),
+    "橙" to (0xFFFF9500.toInt()),
+    "红" to (0xFFFF3B30.toInt()),
+    "玫红" to (0xFFFF2D55.toInt()),
+    "紫" to (0xFFAF52DE.toInt()),
+    "天蓝" to (0xFF5AC8FA.toInt()),
+    "黄" to (0xFFFFCC00.toInt()),
+    "靛" to (0xFF5856D6.toInt()),
+    "青" to (0xFF00C7BE.toInt()),
+    "棕" to (0xFFA2845E.toInt()),
+    "灰" to (0xFF8E8E93.toInt()),
+)
+
+private fun sevenTileName(key: String): String =
+    SEVEN_TILES.firstOrNull { it.first == key }?.second ?: key
+
+/** 解析 qs_seven_order：逗号切分、未知丢弃、去重、最多 7 项；不足 3 项回退默认 7 项。 */
+private fun parseSevenOrder(raw: String): List<String> {
+    val out = ArrayList<String>()
+    for (part in raw.split(',')) {
+        val key = part.trim()
+        if (key.isEmpty() || SEVEN_TILE_KEYS.none { it == key }) continue
+        if (out.contains(key)) continue
+        if (out.size >= 7) break
+        out.add(key)
+    }
+    if (out.size < 3) return SEVEN_TILE_KEYS.take(7)
+    return out
+}
+
+/** 解析 qs_seven_disc_colors（spec=FFRRGGBB,spec=…）：只保留合法项，alpha 归一到不透明。 */
+private fun parseSevenColors(raw: String): LinkedHashMap<String, Int> {
+    val out = LinkedHashMap<String, Int>()
+    for (part in raw.split(',')) {
+        val eq = part.indexOf('=')
+        if (eq <= 0) continue
+        val key = part.substring(0, eq).trim()
+        val hex = part.substring(eq + 1).trim()
+        if (key.isEmpty() || hex.isEmpty()) continue
+        val value = hex.toLongOrNull(16) ?: continue
+        out[key] = ((value and 0xFFFFFFL) or 0xFF000000L).toInt()
+    }
+    return out
+}
+
+private fun formatSevenColors(colors: Map<String, Int>): String {
+    val parts = ArrayList<String>(colors.size)
+    for ((key, value) in colors) parts.add(key + "=" + "%08X".format(value))
+    return parts.joinToString(",")
+}
+
+private fun sevenColorLabel(argb: Int): String =
+    SEVEN_PALETTE.firstOrNull { it.second == argb }?.first ?: "%08X".format(argb)
+
+/** 槽位分行预览：第 1 个独占一行，其余两列一行（与七合一页的“首磁贴整行 + 两列”观感一致）。 */
+private fun sevenSlotRows(count: Int): List<List<Int>> {
+    val rows = ArrayList<List<Int>>()
+    if (count <= 0) return rows
+    rows.add(listOf(0))
+    var i = 1
+    while (i < count) {
+        if (i + 1 < count) {
+            rows.add(listOf(i, i + 1))
+            i += 2
+        } else {
+            rows.add(listOf(i))
+            i += 1
+        }
+    }
+    return rows
+}
+
+/** 七合一编辑页：同一 Activity 内切页；读写本地 settings 偏好，保存才写两个键后回控制中心页，返回不保存。 */
+@Composable
+private fun SevenEditorPage(colors: CouiPageColors, onBack: () -> Unit) {
+    BackHandler(enabled = true) { onBack() }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    val dark = CouiTheme.isDark
+    val scrollState = rememberScrollState()
+    var order by remember {
+        mutableStateOf(
+            parseSevenOrder(prefs.getString(SEVEN_ORDER_KEY, SEVEN_DEFAULT_ORDER) ?: SEVEN_DEFAULT_ORDER)
+        )
+    }
+    var selected by remember { mutableIntStateOf(0) }
+    var discColors by remember {
+        mutableStateOf(parseSevenColors(prefs.getString(SEVEN_COLORS_KEY, "") ?: ""))
+    }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val selectedSpec: String? = order.getOrNull(selected)
+    val currentColor: Int? = selectedSpec?.let { discColors[it] }
+
+    val removeOne: () -> Unit = {
+        if (order.size > 3) {
+            val next = order.dropLast(1)
+            order = next
+            if (selected > next.lastIndex) selected = next.lastIndex
+            error = null
+        }
+    }
+    val addOne: () -> Unit = {
+        if (order.size < 7) {
+            val unused = SEVEN_TILE_KEYS.firstOrNull { key -> order.none { it == key } }
+            if (unused != null) {
+                val next = order + unused
+                order = next
+                selected = next.lastIndex
+                error = null
+            }
+        }
+    }
+    val restoreDefault: () -> Unit = {
+        order = parseSevenOrder(SEVEN_DEFAULT_ORDER)
+        selected = 0
+        error = null
+    }
+    val pickTile: (String) -> Unit = { key ->
+        if (order.isNotEmpty()) {
+            val slot = selected.coerceIn(0, order.lastIndex)
+            val current = order[slot]
+            if (key != current) {
+                val other = order.indexOf(key)
+                order = if (other >= 0 && other != slot) {
+                    order.toMutableList().also {
+                        it[slot] = key
+                        it[other] = current
+                    }
+                } else {
+                    order.toMutableList().also { it[slot] = key }
+                }
+                error = null
+            }
+        }
+    }
+    val setColor: (Int?) -> Unit = { argb ->
+        val spec = order.getOrNull(selected)
+        if (spec != null) {
+            val next = LinkedHashMap(discColors)
+            if (argb == null) next.remove(spec) else next[spec] = argb
+            discColors = next
+            error = null
+        }
+    }
+    val save: () -> Unit = {
+        try {
+            prefs.edit()
+                .putString(SEVEN_ORDER_KEY, order.joinToString(","))
+                .putString(SEVEN_COLORS_KEY, formatSevenColors(discColors))
+                .apply()
+            error = null
+            onBack()
+        } catch (t: Throwable) {
+            error = "保存失败：" + (t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize().background(colors.background),
+        containerColor = colors.background,
+        topBar = {
+            TopAppBar(
+                colors = CouiTopAppBarDefaults.colors(titleColor = colors.title, dark = dark),
+                navigationIcon = {
+                    TopAppBarButton(onClick = onBack) {
+                        Glyph(
+                            vector = CouiIcons.Filled.Back,
+                            tint = colors.title,
+                            modifier = Modifier.size(24.dp),
+                            contentDescription = "返回",
+                        )
+                    }
+                },
+                title = {
+                    BasicText(
+                        text = "七合一编辑",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = CouiTopAppBarDefaults.titleTextStyle().copy(color = colors.title),
+                    )
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .couiVerticalScroll(scrollState, overscrollEffect = rememberCouiOverscrollEffect())
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .padding(bottom = CouiPageDefaults.groupSpacing),
+        ) {
+            Group(title = "已选磁贴", colors = colors) {
+                RowScaffold(
+                    title = "磁贴数量",
+                    summary = "3–7 个；点一个位置选中，再从下方更换磁贴",
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SevenStepButton(
+                            label = "−",
+                            description = "减少磁贴数量",
+                            enabled = order.size > 3,
+                            onClick = removeOne,
+                        )
+                        SevenStepButton(
+                            label = "+",
+                            description = "增加磁贴数量",
+                            enabled = order.size < 7,
+                            onClick = addOne,
+                        )
+                    }
+                }
+                Divider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CouiPageDefaults.rowPadding)
+                        .padding(top = 4.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    sevenSlotRows(order.size).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { pos ->
+                                val spec = order.getOrNull(pos)
+                                if (spec != null) {
+                                    SevenSlotChip(
+                                        position = pos,
+                                        name = sevenTileName(spec),
+                                        selected = pos == selected,
+                                        color = discColors[spec],
+                                        onClick = { selected = pos; error = null },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Group(title = "选择磁贴", colors = colors) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CouiPageDefaults.rowPadding)
+                        .padding(top = 2.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SEVEN_TILE_KEYS.chunked(3).forEach { rowKeys ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowKeys.forEach { key ->
+                                SevenCandidateChip(
+                                    name = sevenTileName(key),
+                                    active = key == selectedSpec,
+                                    used = order.contains(key),
+                                    onClick = { pickTile(key) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(3 - rowKeys.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Group(title = "颜色", colors = colors) {
+                RowScaffold(
+                    title = "图标背景颜色",
+                    summary = "只改选中的这个磁贴；默认跟随全局颜色",
+                    enabled = selectedSpec != null,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 16.dp)
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(
+                                currentColor?.let { Color(it) } ?: colors.title.copy(alpha = 0.15f)
+                            ),
+                    )
+                    RowValue(if (currentColor == null) "默认" else sevenColorLabel(currentColor))
+                }
+                Divider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CouiPageDefaults.rowPadding)
+                        .padding(top = 4.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val options: List<Pair<String, Int?>> =
+                        listOf<Pair<String, Int?>>("默认" to null) +
+                            SEVEN_PALETTE.map { (name, color) -> name to (color as Int?) }
+                    options.chunked(7).forEach { rowItems ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            rowItems.forEach { item ->
+                                SevenSwatch(
+                                    name = item.first,
+                                    argb = item.second,
+                                    selected = currentColor == item.second,
+                                    enabled = selectedSpec != null,
+                                    onClick = { setColor(item.second) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(7 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = CouiPageDefaults.rowPadding)
+                    .padding(top = 8.dp, bottom = CouiPageDefaults.contentPadding),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NetLabelAction("恢复默认布局", colors.summary, true, restoreDefault)
+                Spacer(modifier = Modifier.weight(1f))
+                NetLabelAction("返回", colors.summary, true, onBack)
+                NetLabelAction("保存", colors.accent, true, save)
+            }
+
+            error?.let { msg ->
+                Text(
+                    text = msg,
+                    kind = CouiTextKind.ItemSummary,
+                    color = colors.summary,
+                    modifier = Modifier
+                        .padding(horizontal = CouiPageDefaults.rowPadding)
+                        .padding(bottom = 8.dp),
+                )
+            }
+
+            Footer(
+                text = "颜色跟磁贴种类走，换位置不会丢色；「恢复默认布局」只重置顺序、不动颜色。点「保存」才写入顺序与颜色，点「返回」放弃本次修改。",
+                color = colors.summary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SevenStepButton(
+    label: String,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = CouiPageDefaults.themeColors()
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(colors.title.copy(alpha = if (enabled) 0.08f else 0.035f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = label,
+            style = TextStyle(color = if (enabled) colors.title else colors.disabled, fontSize = 18.sp),
+        )
+    }
+}
+
+@Composable
+private fun SevenSlotChip(
+    position: Int,
+    name: String,
+    selected: Boolean,
+    color: Int?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CouiPageDefaults.themeColors()
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) colors.title else colors.title.copy(alpha = 0.06f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (color != null) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(Color(color)),
+            )
+            Spacer(modifier = Modifier.size(width = 6.dp, height = 1.dp))
+        }
+        Text(
+            text = "${position + 1} · $name",
+            kind = CouiTextKind.ItemTitle,
+            color = if (selected) colors.background else colors.title,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SevenCandidateChip(
+    name: String,
+    active: Boolean,
+    used: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CouiPageDefaults.themeColors()
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                when {
+                    active -> colors.title
+                    used -> colors.title.copy(alpha = 0.10f)
+                    else -> colors.title.copy(alpha = 0.05f)
+                }
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = name,
+            kind = CouiTextKind.ItemTitle,
+            color = if (active) colors.background else colors.title,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SevenSwatch(
+    name: String,
+    argb: Int?,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CouiPageDefaults.themeColors()
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(if (argb == null) colors.title.copy(alpha = 0.12f) else Color(argb))
+                .then(if (selected) Modifier.border(2.dp, colors.accent, CircleShape) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (argb == null) {
+                BasicText(
+                    text = "默认",
+                    style = TextStyle(color = colors.summary, fontSize = 9.sp),
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.size(width = 1.dp, height = 4.dp))
+        Text(
+            text = name,
+            kind = CouiTextKind.ItemSummary,
+            color = if (selected) colors.accent else colors.summary,
+            maxLines = 1,
+        )
+    }
+}
+
 
 // ---------- 二级页外壳（照官方 DemoSettingsPage） ----------
 
@@ -1335,6 +1876,7 @@ private fun DetailPage(
     onRestart: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenApps: () -> Unit,
+    onOpenEditor: () -> Unit,
     onResult: (String, String) -> Unit,
 ) {
     val dark = CouiTheme.isDark
@@ -1379,7 +1921,7 @@ private fun DetailPage(
         if (!ready && detail != Detail.Licenses) NotConnectedCard(colors)
             when (detail) {
                 Detail.StatusBar -> StatusDetail(colors, ready)
-                Detail.ControlCenter -> ControlCenterDetail(colors, ready)
+                Detail.ControlCenter -> ControlCenterDetail(colors, ready, onOpenEditor)
                 Detail.Island -> IslandDetail(colors, ready)
                 Detail.Lyrics -> LyricsDetail(colors, ready)
                 Detail.NotifyIsland -> NotifyDetail(colors, ready, onOpenApps)

@@ -15,12 +15,18 @@ import java.util.List;
 final class IosBarView extends View {
     private final StatusState state = new StatusState();
     private StatusCollector collector;
+    /** overlay 共享主状态栏的 StatusCollector/StatusState 时，指向主 bar。 */
+    private IosBarView shareSource;
+    private StatusCollector ownCollector;
+    private Runnable shareListener;
     private final Typeface tf;
     private final Typeface tfBold;
 
     private boolean enabled = true;
     private boolean rightOnly = false;
     private boolean keyguard = false;
+    /** true = 控制中心/通知栏顶部的 overlay 实例（可见性由 IosStatusBar/QShadeBar 控制）。 */
+    private boolean overlay = false;
     private String carrierText = "";
     /** Optional callback invoked after this bar actually draws a frame (used by the lock-screen bar). */
     volatile Runnable onDrawn;
@@ -85,13 +91,68 @@ final class IosBarView extends View {
         if (Conf.flag("sys_rotation", false)) sysIconMask |= 8;
         if (Conf.flag("sys_dnd", false)) sysIconMask |= 16;
         if (Conf.flag("sys_vpn", true)) sysIconMask |= 32;
-        setVisibility(enabled ? VISIBLE : GONE);
+        // overlay 实例的可见性由 QShadeBar 按「展开 + qs_custom_v2」控制，reload 不能把它覆盖成 GONE
+        if (!overlay) setVisibility(enabled ? VISIBLE : GONE);
         invalidate();
     }
 
     void setRightOnly(boolean v) { rightOnly = v; invalidate(); }
 
     void setKeyguard(boolean v) { keyguard = v; invalidate(); }
+
+    /** 标记为控制中心顶部的 overlay 实例：不改可见性、不淡出左时间、不避让灵动岛、不画背景。 */
+    void setOverlayMode(boolean v) {
+        overlay = v;
+        if (v) {
+            rightOnly = false;
+            keyguard = false;
+            carrierText = "";
+        }
+        invalidate();
+    }
+
+    boolean isOverlayMode() { return overlay; }
+
+    int getTintColor() { return tintColor; }
+
+    float getDarkFraction() { return darkFraction; }
+
+    /**
+     * overlay 复用主状态栏的数据源：共享它的 StatusState/StatusCollector（主 bar 被系统隐藏/淡出时
+     * 仍持续更新，且不重复注册第二套广播/电话/AppOps 监听）。必须在 attach 前或 attach 后调用均可。
+     */
+    void shareStateFrom(IosBarView src) {
+        if (src == null || src == this || shareSource == src) return;
+        shareSource = src;
+        if (isAttachedToWindow()) bindSharedCollector();
+    }
+
+    private void bindSharedCollector() {
+        IosBarView src = shareSource;
+        if (src == null) return;
+        if (shareListener == null) shareListener = this::invalidate;
+        StatusCollector c = src.collector;
+        if (c == null || c == collector) return;
+        if (collector != null && ownCollector == null) {
+            // 之前挂的是别的共享 collector：先摘掉监听
+            try { collector.removeListener(shareListener); } catch (Throwable ignored) {}
+        }
+        if (ownCollector != null && ownCollector != c) {
+            try { ownCollector.stop(); } catch (Throwable ignored) {}
+            ownCollector = null;
+        }
+        collector = c;
+        if (c != null) {
+            try { c.addListener(shareListener); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void rebindSharedIfNeeded() {
+        IosBarView src = shareSource;
+        if (src != null && src.collector != null && src.collector != collector) {
+            bindSharedCollector();
+        }
+    }
 
     void setCarrier(String s) {
         String n = s == null ? "" : s;
@@ -266,7 +327,7 @@ final class IosBarView extends View {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - lastTintLog > 300) {
             lastTintLog = now;
-            IslandGlass.always("sbtint " + (keyguard ? "kg" : "sb")
+            IslandGlass.always("sbtint " + (overlay ? "shade" : (keyguard ? "kg" : "sb"))
                     + " #" + Integer.toHexString(color) + " d=" + dark);
         }
         tintColor = color;
@@ -286,7 +347,8 @@ final class IosBarView extends View {
     /** Cheap 100 ms repaint so an appearance change shows up immediately. */
     private final Runnable tintTick = new Runnable() {
         @Override public void run() {
-            invalidate();
+            boolean hiddenOverlay = overlay && getVisibility() != VISIBLE;
+            if (!hiddenOverlay) invalidate();
             Runnable r = fastTick;
             if (r != null) {
                 try { r.run(); } catch (Throwable ignored) {}
@@ -295,7 +357,7 @@ final class IosBarView extends View {
             if (s != null && (++slowCounter % 2 == 0)) {
                 try { s.run(); } catch (Throwable ignored) {}
             }
-            postDelayed(this, 100);
+            postDelayed(this, hiddenOverlay ? 500 : 100);
         }
     };
 
@@ -314,6 +376,7 @@ final class IosBarView extends View {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             boolean sec = Conf.flag("clock_seconds", false);
+            rebindSharedIfNeeded();
             if (collector != null) {
                 if (getVisibility() != VISIBLE) {
                     // 总开关关 / 熄屏 / 锁屏时整条栏是 GONE：跳过每秒全量 refresh 与读配置，
@@ -321,9 +384,13 @@ final class IosBarView extends View {
                     fullRefreshOnShow = true;
                 } else {
                     syncNetType();
+                    boolean sharedNow = shareSource != null && collector == shareSource.collector;
+                    boolean srcVisible = !sharedNow || shareSource.getVisibility() == VISIBLE;
                     if (fullRefreshOnShow) {
                         fullRefreshOnShow = false;
                         collector.refresh();
+                    } else if (sharedNow && srcVisible) {
+                        // 主状态栏正在每秒 refresh 共享的 state，overlay 不用重复刷新
                     } else if (sec && (++fastPoll % 4) != 0) {
                         collector.tickTime();
                     } else {
@@ -331,23 +398,39 @@ final class IosBarView extends View {
                     }
                 }
             }
-            postDelayed(this, sec ? 250 : 1000);
+            long delay = sec ? 250 : 1000;
+            // overlay 在 GONE 时没必要按秒/250ms 频繁唤醒；收起后回到 1s 一次
+            if (overlay && getVisibility() != VISIBLE) delay = 1000;
+            postDelayed(this, delay);
         }
     };
 
     @Override protected void onVisibilityChanged(View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
-        if (visibility == VISIBLE && collector != null) {
-            // 立刻补一次 tick（其中会执行全量 refresh），不等下一个 1s 周期。
-            removeCallbacks(tick);
-            post(tick);
+        if (visibility == VISIBLE) {
+            try { invalidate(); } catch (Throwable ignored) {}
+            if (collector != null || shareSource != null) {
+                // 立刻补一次 tick（其中会执行全量 refresh），不等下一个 1s 周期。
+                removeCallbacks(tick);
+                post(tick);
+            }
         }
     }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        collector = new StatusCollector(getContext(), state, this::invalidate);
-        collector.start();
+        IosBarView src = shareSource;
+        StatusCollector shared = src != null ? src.collector : null;
+        if (shared != null) {
+            // overlay：复用主状态栏的 collector/state，不重复注册广播与监听
+            shareListener = this::invalidate;
+            collector = shared;
+            try { shared.addListener(shareListener); } catch (Throwable ignored) {}
+        } else {
+            ownCollector = new StatusCollector(getContext(), state, this::invalidate);
+            collector = ownCollector;
+            ownCollector.start();
+        }
         removeCallbacks(tick);
         postDelayed(tick, 1000);
         removeCallbacks(tintTick);
@@ -357,7 +440,12 @@ final class IosBarView extends View {
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(tick);
         removeCallbacks(tintTick);
-        if (collector != null) collector.stop();
+        if (ownCollector != null) {
+            try { ownCollector.stop(); } catch (Throwable ignored) {}
+            ownCollector = null;
+        } else if (collector != null && shareListener != null) {
+            try { collector.removeListener(shareListener); } catch (Throwable ignored) {}
+        }
         collector = null;
         super.onDetachedFromWindow();
     }
@@ -490,6 +578,7 @@ final class IosBarView extends View {
     }
 
     static volatile long lastDrawAt;
+    private static long lastOverlayLog;
 
     private void drawBar(Canvas canvas) {
         lastDrawAt = android.os.SystemClock.uptimeMillis();
@@ -504,15 +593,23 @@ final class IosBarView extends View {
             baseHeight = h;
             baseWidth = w;
         }
-        int[] ploc = new int[2];
-        getLocationOnScreen(ploc);
-        int actualLayoutY = ploc[1] - Math.round(getTranslationY());
-        if (baseLayoutY == Integer.MIN_VALUE) baseLayoutY = actualLayoutY;
-        float desired = baseLayoutY - actualLayoutY;
-        if (Math.abs(getTranslationY() - desired) > 0.5f) {
-            setTranslationY(desired);
+        if (overlay) {
+            // overlay 在控制中心窗口顶部：不做主状态栏那套「岛展开把栏推下去」的位移补偿
+            baseHeight = h;
+            baseWidth = w;
+            barShifted = false;
+            if (getTranslationY() != 0f) setTranslationY(0f);
+        } else {
+            int[] ploc = new int[2];
+            getLocationOnScreen(ploc);
+            int actualLayoutY = ploc[1] - Math.round(getTranslationY());
+            if (baseLayoutY == Integer.MIN_VALUE) baseLayoutY = actualLayoutY;
+            float desired = baseLayoutY - actualLayoutY;
+            if (Math.abs(getTranslationY() - desired) > 0.5f) {
+                setTranslationY(desired);
+            }
+            barShifted = h != baseHeight || Math.abs(actualLayoutY - baseLayoutY) > 1;
         }
-        barShifted = h != baseHeight || Math.abs(actualLayoutY - baseLayoutY) > 1;
         int layoutH = baseHeight;
 
         int fg;
@@ -553,15 +650,21 @@ final class IosBarView extends View {
         float u = Math.min(layoutH / 42f,
                 Math.max(layoutH / 54f, uw));
 
-        BarStyle style = BarStyle.ofStatusBar(layoutH, netType, bgMode, fg, dark);
+        // overlay 强制透明背景（bg 设置只给主状态栏用），免得在黑底/渐变上再叠一层
+        BarStyle style = BarStyle.ofStatusBar(layoutH, netType, overlay ? 0 : bgMode, fg, dark);
         style.u = u;
         style.insetLeft = insetL;
         style.insetRight = insetR;
         float[] vOffs = {0f, 1.5f, 3f, -1.5f};
-        boolean islandShown = sIslandActive || (islandView != null && islandView.isShown()
-                && islandView.getWidth() > 0);
+        boolean islandShown = !overlay && (sIslandActive || (islandView != null && islandView.isShown()
+                && islandView.getWidth() > 0));
         float cyBase = this.baseCy > 0 ? this.baseCy : layoutH / 2f + 0.7f * u;
-        if (!islandShown && contentCenterY > 0) {
+        if (overlay) {
+            if (contentCenterY > 0) {
+                this.baseCy = contentCenterY;
+                cyBase = contentCenterY;
+            }
+        } else if (!islandShown && contentCenterY > 0) {
             this.baseCy = contentCenterY;
             cyBase = contentCenterY;
         }
@@ -571,32 +674,55 @@ final class IosBarView extends View {
         int bw = Conf.number("battery_weight", 0, 0, 900);
         style.batteryTf = bw >= 300 ? Fonts.variable(getContext(), bw) : null;
         style.sysIconMask = sysIconMask;
-        style.rightOnly = rightOnly;
+        style.rightOnly = !overlay && rightOnly;
         // Keyguard uses the collector's dual-SIM operator name joined by '|'.
         style.carrier = keyguard ? (state.carrier == null ? "" : state.carrier) : carrierText;
         if (!keyguard) {
-            float f = IosStatusBar.shadeFraction();
-            style.timeAlpha = 1f - Math.max(0f, Math.min(1f, f / 0.25f));
-            dbgTa = style.timeAlpha;
-            style.debug = IosStatusBar.debug;
-
+            if (overlay) {
+                // 控制中心顶部左时间必须始终可见（主栏是随遮罩淡出，overlay 不能跟着淡）
+                style.timeAlpha = 1f;
+                dbgTa = 1f;
+                style.debug = "";
+            } else {
+                float f = IosStatusBar.shadeFraction();
+                style.timeAlpha = 1f - Math.max(0f, Math.min(1f, f / 0.25f));
+                dbgTa = style.timeAlpha;
+                style.debug = IosStatusBar.debug;
+            }
         }
         if (!keyguard) {
-            updateIslandRect();
-            if (islandRect.isEmpty()) {
+            if (overlay) {
+                // overlay 不避让原子岛（控制中心顶部没有岛），避免信号组被误隐藏
                 style.avoid = null;
             } else {
-                // 玻璃描边/光晕比触摸区略宽，左右各留 2u，别让信号贴着岛边露半截
-                float pad = 2f * u;
-                avoidRect.set(islandRect.left - pad, islandRect.top,
-                        islandRect.right + pad, islandRect.bottom);
-                style.avoid = avoidRect;
+                updateIslandRect();
+                if (islandRect.isEmpty()) {
+                    style.avoid = null;
+                } else {
+                    // 玻璃描边/光晕比触摸区略宽，左右各留 2u，别让信号贴着岛边露半截
+                    float pad = 2f * u;
+                    avoidRect.set(islandRect.left - pad, islandRect.top,
+                            islandRect.right + pad, islandRect.bottom);
+                    style.avoid = avoidRect;
+                }
             }
         } else {
             style.avoid = null;
         }
         // Keep glyphs opaque even if the app dims its own status bar icons.
         if (colorMode == 0 && getAlpha() < 1f) setAlpha(1f);
-        BarRenderer.drawBar(canvas, w, style, state, tf, tfBold);
+        if (overlay) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastOverlayLog > 3000L) {
+                lastOverlayLog = now;
+                IslandGlass.always("shadebar draw w=" + w + " h=" + layoutH
+                        + " loc=" + loc[0] + "," + loc[1]
+                        + " fg=#" + Integer.toHexString(fg)
+                        + " dark=" + dark + " u=" + (Math.round(u * 100f) / 100f)
+                        + " avoid=" + (style.avoid == null ? "null" : "on"));
+            }
+        }
+        StatusState st = shareSource != null ? shareSource.state : state;
+        BarRenderer.drawBar(canvas, w, style, st, tf, tfBold);
     }
 }
