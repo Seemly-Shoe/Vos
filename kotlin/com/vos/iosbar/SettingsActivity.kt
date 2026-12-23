@@ -148,7 +148,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.18"
+private const val VERSION = "v4.22"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2295,6 +2295,20 @@ private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
 
 // ---------- 设置 ----------
 
+/** 打开「所有文件访问权限」设置页（导出日志 / 备份 / 恢复需要读写 Download）。 */
+private fun openAllFilesAccess(context: android.content.Context) {
+    val pkg = Uri.parse("package:" + context.packageName)
+    try {
+        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg))
+    } catch (t: Throwable) {
+        try {
+            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        } catch (t2: Throwable) {
+            android.util.Log.w("iOSBar", "open all-files access failed", t2)
+        }
+    }
+}
+
 @Composable
 private fun SettingsPage(
     colors: CouiPageColors,
@@ -2321,9 +2335,14 @@ private fun SettingsPage(
             summary = "把当前所有设置存成 JSON，放在手机 Download 目录",
             enabled = ready,
             onClick = {
-                val msg = Tools.backup()
-                val ok = !msg.startsWith("备份失败") && !msg.startsWith("未连接")
-                onResult(if (ok) "备份成功" else "备份失败", msg)
+                if (!Tools.storageReady()) {
+                    openAllFilesAccess(context)
+                    onResult("需要文件权限", "请打开 Vos 的「所有文件访问权限」开关，回来再点一次备份。")
+                } else {
+                    val msg = Tools.backup()
+                    val ok = !msg.startsWith("备份失败") && !msg.startsWith("未连接")
+                    onResult(if (ok) "备份成功" else "备份失败", msg)
+                }
             },
         )
         Divider()
@@ -2332,9 +2351,14 @@ private fun SettingsPage(
             summary = "读取最近一次备份并写回",
             enabled = ready,
             onClick = {
-                val msg = Tools.restoreLatest()
-                val ok = msg.startsWith("已恢复")
-                onResult(if (ok) "恢复成功" else "恢复失败", msg)
+                if (!Tools.storageReady()) {
+                    openAllFilesAccess(context)
+                    onResult("需要文件权限", "请打开 Vos 的「所有文件访问权限」开关，回来再点一次恢复。")
+                } else {
+                    val msg = Tools.restoreLatest()
+                    val ok = msg.startsWith("已恢复")
+                    onResult(if (ok) "恢复成功" else "恢复失败", msg)
+                }
             },
         )
         Divider()
@@ -2349,12 +2373,24 @@ private fun SettingsPage(
         }
         Divider()
         LinkRow(
+            title = "所有文件访问权限",
+            summary = if (Tools.storageReady()) "已授权：导出日志 / 备份 / 恢复可用"
+            else "未授权：导出日志 / 备份 / 恢复需要，点这里去打开开关",
+            onClick = { openAllFilesAccess(context) },
+        )
+        Divider()
+        LinkRow(
             title = "导出日志",
             summary = "把完整日志另存到手机 Download 目录",
             onClick = {
-                val msg = Tools.exportLog()
-                val ok = msg.startsWith("已导出")
-                onResult(if (ok) "导出成功" else "导出失败", msg)
+                if (!Tools.storageReady()) {
+                    openAllFilesAccess(context)
+                    onResult("需要文件权限", "请打开 Vos 的「所有文件访问权限」开关，回来再点一次导出。")
+                } else {
+                    val msg = Tools.exportLog()
+                    val ok = msg.startsWith("已导出")
+                    onResult(if (ok) "导出成功" else "导出失败", msg)
+                }
             },
         )
         Divider()

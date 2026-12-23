@@ -24,6 +24,15 @@ final class Tools {
 
     private Tools() {}
 
+    /** Android 11+ 读写 Download 里的日志/备份需要「所有文件访问权限」。 */
+    static boolean storageReady() {
+        try {
+            return android.os.Environment.isExternalStorageManager();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     static String backup() {
         try {
             // 没连上 LSPosed 时 Remote.all() 是空的，写出去会是一份空备份，不能报成功
