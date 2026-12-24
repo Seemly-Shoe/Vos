@@ -64,10 +64,9 @@ final class QShadeBar {
     private static final int BTN_EDIT = 0x770b0a4a;
     private static final int BTN_POWER = 0x770b0a4f;
     private static final long PROVIDER_CACHE_MS = 1500L;
-    // 真正进入控制中心/完全展开才显示：展开比例 >= 0.985 显示；已显示时 < 0.90 才隐藏（迟滞防闪）
+    // overlay 显示：未显示时展开比例 >= 0.985 才显示；已显示时收起 < 0.05 才隐藏（收起过程中继续显示，
+    // 原生行在 qs_custom_v2 开启期间始终隐藏，不参与过渡）
     private static final float SHOW_THRESHOLD = 0.985f;
-    // 关闭时保持 overlay 一直盖住 QS 状态栏行，直到控制中心几乎完全收起（0.05），
-    // 避免 0.9→0 收起过程中原生状态栏行（运营商/5G/电池）闪一下。
     private static final float HIDE_THRESHOLD = 0.05f;
     private static final long TICK_VISIBLE_MS = 100L;
     private static final long TICK_HIDDEN_MS = 200L;
@@ -92,8 +91,14 @@ final class QShadeBar {
     private long lastLogAt;
     private long lastAttachLogAt;
     private long lastRowLogAt;
-    private long lastForceLogAt;
+    private long lastPreScanAt;
     private boolean lastVisible;
+    /** qs_custom_v2 开启（且 enabled）期间一直保持原生行隐藏（不随 overlay 可见性恢复）。 */
+    private boolean keepHidden;
+    private boolean rowHasButtons;
+    private boolean lastAggressive;
+    private float lastMf;
+    private String lastKeepLogRow = "";
     private boolean loggedVisible;
     private boolean loggedQsc;
     private int cachedBarHeight;
@@ -132,12 +137,21 @@ final class QShadeBar {
     private final ViewTreeObserver.OnPreDrawListener preDrawListener =
             new ViewTreeObserver.OnPreDrawListener() {
                 @Override public boolean onPreDraw() {
-                    if (lastVisible) {
-                        try {
+                    try {
+                        if (keepHidden) {
+                            // 每帧强制原生行保持隐藏（自定义开启就不让它回来，避免下拉/收起闪烁）
+                            if (hiddenAlpha.isEmpty() && hiddenTextColor.isEmpty()
+                                    && hiddenImageAlpha.isEmpty()) {
+                                tryHideNow();
+                            } else if (rowHasButtons) {
+                                applyHide();
+                            }
                             enforceHidden();
-                            syncGeometry(false);
-                        } catch (Throwable ignored) {
                         }
+                        if (lastVisible) {
+                            syncGeometry(false);
+                        }
+                    } catch (Throwable ignored) {
                     }
                     return true;
                 }
@@ -274,40 +288,73 @@ final class QShadeBar {
     private void tickOnce() {
         boolean enabled = Conf.flag("enabled", true);
         long now = SystemClock.uptimeMillis();
-        boolean expanded = false;
         boolean qs = false;
+        boolean customOn = false;
+        boolean expanded = false;
         float sf = 0f, pf = 0f, qf = 0f, nf = 0f, mf = 0f;
         boolean visible = false;
         View host = null;
         RowInfo info = null;
         if (enabled) {
             qs = readQsCustom(now);
-            if (qs) {
-                sf = IosStatusBar.shadeFraction();
-                pf = panelFraction;
-                qf = qsCenterFraction(now);
-                nf = panelViewFraction(now);
-                mf = Math.max(Math.max(sf, pf), Math.max(qf, nf));
-                // 迟滞：未显示时 >=0.985 才显示；已显示时 >=0.05 继续显示，<0.05 才隐藏
-                expanded = lastVisible ? (mf >= HIDE_THRESHOLD) : (mf >= SHOW_THRESHOLD);
+            customOn = qs;
+        }
+        if (customOn) {
+            sf = IosStatusBar.shadeFraction();
+            pf = panelFraction;
+            qf = qsCenterFraction(now);
+            nf = panelViewFraction(now);
+            mf = Math.max(Math.max(sf, pf), Math.max(qf, nf));
+            // overlay 自身可见性：未显示时 >=0.985 才显示；已显示时 <0.05 才隐藏（收回过程继续盖着）
+            expanded = lastVisible ? (mf >= HIDE_THRESHOLD) : (mf >= SHOW_THRESHOLD);
+            lastMf = mf;
+            host = hostRef.get();
+            if (!isUsableHost(host)) host = findHost(now);
+            if (host != null) {
+                // 下拉过程中（mf>0.02）也要尽快找到行并隐藏，避免过渡首帧闪出原生行；关闭时慢速重试
+                info = resolveRow(host, now, expanded || mf > 0.02f);
+                if (info != null && info.row != null) {
+                    updateHideTargets(info);
+                    enforceHidden();
+                }
+                // 无论行当前是否已找到/已布局都挂 preDraw：行若在打开瞬间才布局，preDraw 会先隐藏再画
+                ensurePreDraw(host);
+            }
+            keepHidden = true;
+            if (info != null && info.row != null) {
+                String rn = info.name == null ? "?" : info.name;
+                if (!rn.equals(lastKeepLogRow)) {
+                    lastKeepLogRow = rn;
+                    View rr = info.row;
+                    IslandGlass.always("shadebar row-keep-hidden row=" + rn
+                            + " hideN=" + (hiddenAlpha.size() + hiddenTextColor.size()
+                            + hiddenImageAlpha.size())
+                            + " rowA=" + round2(rr.getAlpha())
+                            + " rowWH=" + rr.getWidth() + "x" + rr.getHeight()
+                            + " mf=" + round2(mf) + " qf=" + round2(qf) + " qsc=" + qs);
+                }
                 if (expanded && !IosStatusBar.screenOffConfirmed()) {
-                    host = hostRef.get();
-                    if (!isUsableHost(host)) {
-                        host = findHost(now);
-                    }
-                    if (host != null) {
-                        info = resolveRow(host, now);
-                        if (info != null && info.row != null) {
-                            View row = info.row;
-                            if (row.getWidth() > 0 && row.getHeight() > 0 && !badRow(row, host)) {
-                                visible = true;
-                            }
-                        }
+                    View row = info.row;
+                    if (row.getWidth() > 0 && row.getHeight() > 0 && !badRow(row, host)) {
+                        visible = true;
                     }
                 }
             }
+        } else {
+            // 只有 qs_custom_v2=false 或 enabled=false 才恢复原生行 alpha（允许下一 tick 重新检测）
+            keepHidden = false;
+            lastKeepLogRow = "";
+            lastVisible = false;
+            lastAggressive = false;
+            lastMf = 0f;
+            restoreHidden();
+            removePreDraw();
+            if (overlay != null && overlay.getVisibility() != View.GONE) {
+                overlay.setVisibility(View.GONE);
+            }
         }
-        if (visible) {
+
+        if (customOn && visible) {
             if (overlay == null) createOverlay(host.getContext());
             IosBarView b = overlay;
             if (b == null) {
@@ -319,13 +366,11 @@ final class QShadeBar {
                     if (mainBar != null && mainBar != b) b.shareStateFrom(mainBar);
                     if (b.getParent() != host) attachOverlay((ViewGroup) host);
                     if (b.getParent() == host) {
-                        updateHideTargets(info);
                         updateHeight(b);
                         if (mainBar != null && mainBar.getContentCenterY() > 0f) {
                             b.setContentCenterY(mainBar.getContentCenterY());
                         }
                         syncTint(b);
-                        ensurePreDraw(host);
                         scanButtons(host, now);
                         if (!syncGeometry(true)) visible = false;
                         if (visible) {
@@ -345,51 +390,42 @@ final class QShadeBar {
                 }
             }
         }
-        if (!visible) {
-            lastVisible = false;
-            restoreHidden();
-            removePreDraw();
-            if (overlay != null && overlay.getVisibility() != View.GONE) {
-                overlay.setVisibility(View.GONE);
-            }
-            // overlay 不显示时保证原生行可见：若 reference 的 ccStatusAlpha 仍把 status alpha 压 0，
-            // 这里每个 tick 拉回 1.0（避免关定制/收起后原生行消失）；持续被压会打日志提示。
-            View rr = rowInfo != null ? rowInfo.row : null;
-            if (rr != null && rr.isAttachedToWindow() && rr.getAlpha() < 1f) {
-                float was = rr.getAlpha();
-                try {
-                    rr.setAlpha(1f);
-                } catch (Throwable ignored) {
+        if (customOn) {
+            if (visible) {
+                lastVisible = true;
+            } else {
+                // overlay 不显示（下拉中/收起中/熄屏）：overlay GONE，但原生行继续保持隐藏，不恢复 alpha
+                lastVisible = false;
+                if (overlay != null && overlay.getVisibility() != View.GONE) {
+                    overlay.setVisibility(View.GONE);
                 }
-                if (now - lastForceLogAt > 3000L) {
-                    lastForceLogAt = now;
-                    IslandGlass.always("shadebar row-force1 was=" + round2(was)
-                            + " row=" + (rowInfo != null ? rowInfo.name : "?"));
-                }
+                enforceHidden();
             }
-        } else {
-            lastVisible = true;
         }
 
+        // 日志（精简）：overlay 可见性变化 / 可见时 5s / 展开但还在找行 3s
         boolean changed = visible != loggedVisible;
         if (changed || (visible && now - lastLogAt > 5000L)
-                || (!visible && expanded && now - lastLogAt > 3000L)) {
+                || (customOn && expanded && !visible && now - lastLogAt > 3000L)) {
             lastLogAt = now;
             loggedVisible = visible;
             StringBuilder sb = new StringBuilder("shadebar vis=").append(visible ? "V" : "G")
                     .append(" exp=").append(expanded).append(" qsc=").append(qs)
                     .append(" mf=").append(round2(mf))
                     .append(" sf=").append(round2(sf)).append(" pf=").append(round2(pf))
-                    .append(" qf=").append(round2(qf)).append(" nf=").append(round2(nf));
-            if (info != null && info.row != null) {
-                sb.append(" row=").append(info.name)
+                    .append(" qf=").append(round2(qf)).append(" nf=").append(round2(nf))
+                    .append(" kh=").append(keepHidden ? 1 : 0);
+            RowInfo li = info != null ? info : rowInfo;
+            if (li != null && li.row != null) {
+                sb.append(" row=").append(li.name)
                         .append(" rect=").append(lastRowRect[0]).append(",").append(lastRowRect[1])
                         .append(",").append(lastRowRect[2]).append("x").append(lastRowRect[3])
                         .append(" oy=").append(lastOverlayY)
                         .append(" fg=#ffffffff")
-                        .append(" rowA=").append(round2(info.row.getAlpha()))
+                        .append(" rowA=").append(round2(li.row.getAlpha()))
                         .append(" btn=").append(lastGuard[0]).append("/").append(lastGuard[1])
-                        .append(" hideN=").append(hiddenAlpha.size());
+                        .append(" hideN=").append(hiddenAlpha.size() + hiddenTextColor.size()
+                                + hiddenImageAlpha.size());
             } else {
                 sb.append(" row=miss");
             }
@@ -400,6 +436,22 @@ final class QShadeBar {
         if (enabled && loggedQsc != qs) {
             loggedQsc = qs;
             IslandGlass.always("shadebar qs_custom_v2=" + qs);
+        }
+    }
+
+    /** preDraw 里兜底：行视图若在打开瞬间才 inflate/有尺寸，先在绘制前隐藏（150ms 节流，避免每帧扫描）。 */
+    private void tryHideNow() {
+        // 只在已显示或下拉过程中/展开附近补扫；QS 关闭时由 tick 慢速重试，避免主线程高频扫描
+        if (!lastVisible && lastMf <= 0.02f) return;
+        View host = preDrawHost != null ? preDrawHost : hostRef.get();
+        if (host == null || !isUsableHost(host)) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - lastPreScanAt < 120L) return;
+        lastPreScanAt = now;
+        RowInfo info = resolveRow(host, now, true);
+        if (info != null && info.row != null) {
+            updateHideTargets(info);
+            enforceHidden();
         }
     }
 
@@ -659,7 +711,8 @@ final class QShadeBar {
             Object v = f.get(null);
             if (v instanceof View) {
                 View w = (View) v;
-                if (!w.isAttachedToWindow() || w.getWidth() <= 0) return null;
+                // v4.28：隐藏不要求已布局/在顶部；只要 attached 且在本宿主树内即可（宽高可为 0）
+                if (!w.isAttachedToWindow()) return null;
                 if (hostOrNull != null && !isDescendant(w, hostOrNull)) return null;
                 return w;
             }
@@ -743,26 +796,40 @@ final class QShadeBar {
         return false;
     }
 
+    /**
+     * v4.28 隐藏目标用的宽松行判断：不要求已在顶部区域、不要求已布局（宽高 0 也允许，先 alpha=0，
+     * 等布局/打开后 preDraw 每帧保持隐藏）；但排除 host、明显过高容器、已布局但过窄的图标级 view。
+     */
+    private static boolean isHideRow(View row, View host) {
+        if (row == null || host == null || row == host || !row.isAttachedToWindow()) return false;
+        int w = row.getWidth(), h = row.getHeight();
+        if (h > Math.min(520, host.getHeight() * 0.35f)) return false;
+        if (w > 0 && w < host.getWidth() * 0.30f) return false;
+        return true;
+    }
+
     private static void addAnchor(List<View> out, View v, View host) {
         if (v == null || v == host || !v.isAttachedToWindow()) return;
         if (!isDescendant(v, host)) return;
-        if (v.getWidth() <= 0 || v.getHeight() <= 0) return;
+        // v4.28：未布局（宽高 0）的锚点也保留，便于关闭状态下也先把行隐藏
         if (!out.contains(v)) out.add(v);
     }
 
     private static View pickSingle(List<View> anchors, View host) {
         for (View a : anchors) {
             if (a == null) continue;
-            if (!badRow(a, host)) return a;
+            if (isHideRow(a, host)) return a;
             View p = parentView(a);
-            if (p != null && p != host && !badRow(p, host)) return p;
+            if (p != null && p != host && isHideRow(p, host)) return p;
         }
         return null;
     }
 
     private static boolean isFullRow(View v, View host) {
-        if (badRow(v, host)) return false;
-        return v.getWidth() >= host.getWidth() * 0.85f && v.getHeight() <= 360;
+        if (!isHideRow(v, host)) return false;
+        int w = v.getWidth();
+        if (w <= 0) return false; // 宽 0 未布局，交给通用逻辑
+        return w >= host.getWidth() * 0.85f && v.getHeight() <= 360;
     }
 
     /**
@@ -771,7 +838,8 @@ final class QShadeBar {
      */
     private void addBandSiblings(RowInfo info, View host) {
         View row = info.row;
-        if (row == null || row.getWidth() >= host.getWidth() * 0.85f) return;
+        if (row == null || row.getWidth() <= 0 || row.getHeight() <= 0
+                || row.getWidth() >= host.getWidth() * 0.85f) return;
         View parent = parentView(row);
         if (!(parent instanceof ViewGroup) || parent == host) return;
         ViewGroup g = (ViewGroup) parent;
@@ -804,9 +872,9 @@ final class QShadeBar {
         addAnchor(anchors, firstLine, host);
         if (anchors.isEmpty()) return null;
         View row = null;
-        // 先看 status / split 本身是不是已经是一整行（宽 >= 45% host）；是就直接用，避免 LCA 误取大容器
-        if (statusField != null && isFullRow(statusField, host)) row = statusField;
-        else if (split != null && isFullRow(split, host)) row = split;
+        // 优先 status / split（v4.28：只要 attached 在宿主内；即使还没布局/在屏幕外也用，先把行 alpha 压 0）
+        if (statusField != null && isHideRow(statusField, host)) row = statusField;
+        else if (split != null && isHideRow(split, host)) row = split;
         if (row == null) {
             if (anchors.size() == 1) {
                 row = anchors.get(0);
@@ -820,34 +888,36 @@ final class QShadeBar {
                     }
                     row = l;
                 }
-                if (row == null || badRow(row, host)) row = pickSingle(anchors, host);
+                if (row == null || !isHideRow(row, host)) row = pickSingle(anchors, host);
             }
         }
         if (row == null) return null;
-        // 只找到小图标/窄容器时向上找一两层，直到像一整行
+        // 已布局但只是半行/窄容器时向上找父级（最多 3 层）；宽 0 未布局时不爬，避免误取整屏容器
         for (int i = 0; i < 3; i++) {
             if (row == host || row == null) break;
-            if (row.getWidth() >= host.getWidth() * 0.85f && row.getHeight() >= 24) break;
+            int w = row.getWidth();
+            if (w <= 0 || w >= host.getWidth() * 0.85f) break;
             View p = parentView(row);
-            if (p == null || p == host) break;
+            if (p == null || p == host || !isHideRow(p, host)) break;
             row = p;
         }
-        if (badRow(row, host)) {
+        if (!isHideRow(row, host)) {
             row = pickSingle(anchors, host);
-            if (row == null || badRow(row, host)) return null;
+            if (row == null || !isHideRow(row, host)) return null;
         }
         RowInfo info = new RowInfo();
         info.row = row;
         String name = resName(row);
         info.name = name != null ? name : row.getClass().getSimpleName();
         info.roots.add(row);
+        // 行外的命名锚点（firstLine/split 等）也隐藏；不再要求同横带（关闭/过渡时可能已位移）
         for (View a : anchors) {
             if (a == null || a == row || isDescendant(a, row)) continue;
-            if (inSameBand(a, row)) info.roots.add(a);
+            if (!info.roots.contains(a)) info.roots.add(a);
         }
         addBandSiblings(info, host);
         long t = SystemClock.uptimeMillis();
-        if (t - lastRowLogAt > 1500L || !info.name.equals(lastRowName)) {
+        if (t - lastRowLogAt > 30000L || !info.name.equals(lastRowName)) {
             lastRowLogAt = t;
             lastRowName = info.name;
             IslandGlass.always("shadebar row-found row=" + info.name
@@ -856,16 +926,25 @@ final class QShadeBar {
                     + " first=" + shortView(firstLine)
                     + " header=" + shortView(header)
                     + " roots=" + info.roots.size()
+                    + " wh=" + row.getWidth() + "x" + row.getHeight()
                     + " btnInRow=" + containsButton(row, 0));
         }
         return info;
     }
 
-    private RowInfo resolveRow(View host, long now) {
+    /**
+     * 找/缓存原生行。v4.28：隐藏目标不要求行在顶部（关闭/下拉/收起时也要隐藏）；aggressive=展开中
+     * （重扫 2s、未找到 250ms 重试，并在刚进入展开时强制重扫一次以补上同带兄弟）；否则 15s 重扫、
+     * 未找到 800ms 重试，减少主线程扫描。
+     */
+    private RowInfo resolveRow(View host, long now, boolean aggressive) {
         RowInfo cur = rowInfo;
+        boolean force = aggressive && !lastAggressive;
+        lastAggressive = aggressive;
+        long gap = aggressive ? 2000L : 15000L;
         if (cur != null && cur.row != null && cur.row.isAttachedToWindow()
-                && isDescendant(cur.row, host) && !badRow(cur.row, host)) {
-            if (now - rowInfoAt < 2000L) return cur;
+                && isDescendant(cur.row, host) && isHideRow(cur.row, host)) {
+            if (!force && now - rowInfoAt < gap) return cur;
             rowInfoAt = now;
             RowInfo fresh = computeRow(host);
             if (fresh != null && fresh.row != null) {
@@ -875,7 +954,8 @@ final class QShadeBar {
             }
             return cur;
         }
-        if (now - rowInfoAt < (cur != null ? 250L : 350L)) return cur;
+        long retry = aggressive ? 200L : 3000L;
+        if (!force && now - rowInfoAt < retry) return cur;
         rowInfoAt = now;
         RowInfo fresh = computeRow(host);
         if (fresh != null && fresh.row != null) {
@@ -905,6 +985,15 @@ final class QShadeBar {
             hideRoots.clear();
             if (roots != null) hideRoots.addAll(roots);
         }
+        View rr = info != null ? info.row : null;
+        boolean special = false;
+        if (rr != null) {
+            try {
+                special = isGate(rr) || containsButton(rr, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+        rowHasButtons = special;
         applyHide();
     }
 
@@ -918,9 +1007,17 @@ final class QShadeBar {
     }
 
     private void applyHide() {
+        View row = rowInfo != null ? rowInfo.row : null;
         for (int i = 0; i < hideRoots.size(); i++) {
             View r = hideRoots.get(i);
             if (r == null || r == overlay) continue;
+            boolean isRowRoot = row != null && r == row;
+            // v4.28：行根只要自身不是 firstLine 门控且不含 +/⏻ 按钮，就直接整行 alpha=0
+            // （父 alpha 不影响 firstLine.getAlpha()/isShown()，QsRowDown 门控与位移照常；也无需逐子隐藏）。
+            if (isRowRoot && !isGate(r) && !containsButton(r, 0)) {
+                setHidden(r);
+                continue;
+            }
             if (isGate(r)) {
                 hideGate(r);
             } else if (containsButton(r, 0) || containsGate(r, 0)) {
