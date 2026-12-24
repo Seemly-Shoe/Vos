@@ -64,7 +64,9 @@ final class QShadeBar {
     private static final int BTN_EDIT = 0x770b0a4a;
     private static final int BTN_POWER = 0x770b0a4f;
     private static final long PROVIDER_CACHE_MS = 1500L;
-    private static final float EXPAND_THRESHOLD = 0.02f;
+    // 真正进入控制中心/完全展开才显示：展开比例 >= 0.985 显示；已显示时 < 0.90 才隐藏（迟滞防闪）
+    private static final float SHOW_THRESHOLD = 0.985f;
+    private static final float HIDE_THRESHOLD = 0.90f;
     private static final long TICK_VISIBLE_MS = 100L;
     private static final long TICK_HIDDEN_MS = 200L;
     private static final long SCAN_GAP_MS = 1500L;
@@ -234,11 +236,15 @@ final class QShadeBar {
                     Float f = IosStatusBar.readFloat(chain.getThisObject(), "mExpandedFraction");
                     if (f != null) {
                         float nf = clamp01(f);
-                        boolean was = panelFraction > EXPAND_THRESHOLD;
-                        boolean now = nf > EXPAND_THRESHOLD;
+                        boolean wasOut = panelFraction > HIDE_THRESHOLD;
+                        boolean nowOut = nf > HIDE_THRESHOLD;
+                        boolean wasFull = panelFraction >= SHOW_THRESHOLD;
+                        boolean nowFull = nf >= SHOW_THRESHOLD;
                         panelFraction = nf;
                         QShadeBar q = INSTANCE;
-                        if (was != now && q != null) q.main.post(q::tickOnce);
+                        if ((wasOut != nowOut || wasFull != nowFull) && q != null) {
+                            q.main.post(q::tickOnce);
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -268,7 +274,7 @@ final class QShadeBar {
         long now = SystemClock.uptimeMillis();
         boolean expanded = false;
         boolean qs = false;
-        float sf = 0f, pf = 0f, qf = 0f, nf = 0f;
+        float sf = 0f, pf = 0f, qf = 0f, nf = 0f, mf = 0f;
         boolean visible = false;
         View host = null;
         RowInfo info = null;
@@ -279,8 +285,9 @@ final class QShadeBar {
                 pf = panelFraction;
                 qf = qsCenterFraction(now);
                 nf = panelViewFraction(now);
-                expanded = sf > EXPAND_THRESHOLD || pf > EXPAND_THRESHOLD
-                        || qf > EXPAND_THRESHOLD || nf > EXPAND_THRESHOLD;
+                mf = Math.max(Math.max(sf, pf), Math.max(qf, nf));
+                // 迟滞：未显示时 >=0.985 才显示；已显示时 >=0.90 继续显示，<0.90 才隐藏
+                expanded = lastVisible ? (mf >= HIDE_THRESHOLD) : (mf >= SHOW_THRESHOLD);
                 if (expanded && !IosStatusBar.screenOffConfirmed()) {
                     host = hostRef.get();
                     if (!isUsableHost(host)) {
@@ -369,6 +376,7 @@ final class QShadeBar {
             loggedVisible = visible;
             StringBuilder sb = new StringBuilder("shadebar vis=").append(visible ? "V" : "G")
                     .append(" exp=").append(expanded).append(" qsc=").append(qs)
+                    .append(" mf=").append(round2(mf))
                     .append(" sf=").append(round2(sf)).append(" pf=").append(round2(pf))
                     .append(" qf=").append(round2(qf)).append(" nf=").append(round2(nf));
             if (info != null && info.row != null) {
@@ -1385,6 +1393,17 @@ final class QShadeBar {
             }
         }
         return null;
+    }
+
+    /** 只读 helper：给蓝牙原生电量探测用当前 overlay 目标行/隐藏根（可能为 null）。 */
+    static View[] btProbeRoots() {
+        QShadeBar q = INSTANCE;
+        if (q == null || q.rowInfo == null) return null;
+        RowInfo info = q.rowInfo;
+        List<View> out = new ArrayList<>();
+        if (info.row != null) out.add(info.row);
+        out.addAll(info.roots);
+        return out.toArray(new View[0]);
     }
 
     // ------------------------------------------------------------------ tint (QS: always white)

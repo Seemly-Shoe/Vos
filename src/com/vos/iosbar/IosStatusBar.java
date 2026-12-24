@@ -69,6 +69,11 @@ final class IosStatusBar {
 
     View psbvRootForShade() { return psbv != null ? psbv.getRootView() : null; }
 
+    /** 只读 helper：给蓝牙原生电量探测（BtNativeProbe）遍历原生状态栏/图标子树。 */
+    View[] btProbeRoots() {
+        return new View[]{statusIcons, sysIcons, notifIcons, notifArea, clock, battery};
+    }
+
     private long goneSince;
 
     /** 只回答一个问题：某一刻我们的状态栏是不是真的停止绘制了（每 200ms 查一次）。 */

@@ -33,6 +33,7 @@ import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
 import android.util.Log;
+import android.view.View;
 
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -61,6 +62,9 @@ public final class StatusCollector {
     private final List<Sim> sims = new ArrayList<>();
     private int dds = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
     private boolean started;
+    /** v4.25：本次蓝牙耳机连接期间最后一次合法电量 / 设备签名（断开或换设备清零）。 */
+    private String lastBtSig = "";
+    private int lastBtLevel = -1;
 
     public StatusCollector(Context c, StatusState st, Runnable onChange) {
         this.c = c.getApplicationContext();
@@ -310,21 +314,44 @@ public final class StatusCollector {
     private void readSystemIcons() {
         boolean wired = false;
         boolean btAudioOut = false;
+        List<String> btOuts = new ArrayList<>();
+        Set<String> btOutAddrs = new HashSet<>();
+        Set<String> btOutNames = new HashSet<>();
         try {
             AudioManager am = c.getSystemService(AudioManager.class);
             if (am != null) {
                 st.ringer = am.getRingerMode();
                 for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
                     int t = d.getType();
-                    if (isWiredHeadsetType(t)) wired = true;
-                    else if (isBtAudioOutputType(t)) btAudioOut = true;
+                    if (isWiredHeadsetType(t)) {
+                        wired = true;
+                    } else if (isBtAudioOutputType(t)) {
+                        btAudioOut = true;
+                        String addr = "";
+                        String pname = "";
+                        try {
+                            addr = d.getAddress();
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            CharSequence pn = d.getProductName();
+                            pname = pn == null ? "" : pn.toString();
+                        } catch (Throwable ignored) {
+                        }
+                        if (addr == null) addr = "";
+                        if (pname == null) pname = "";
+                        btOuts.add("t=" + t + ",addr=" + addr + ",name=" + pname);
+                        if (!addr.isEmpty()) btOutAddrs.add(addr);
+                        if (!pname.isEmpty()) btOutNames.add(pname.toLowerCase(Locale.US).trim());
+                    }
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            btOuts.add("err=" + shortEx(t));
         }
-        // 蓝牙音频单独算：st.headsetBt 只认蓝牙音频设备；电量只从蓝牙音频设备取，
-        // 且每次刷新都重算（没有耳机/没电量时归 -1，不残留旧值）。
-        readBluetoothAudio(wired, btAudioOut);
+        // 蓝牙音频单独算：st.headsetBt 只认蓝牙音频设备；电量走多来源（profiles/GATT/AudioManager
+        // 地址→getRemoteDevice→bonded→原生图标视图→本次连接最后合法值），每次刷新重算。
+        readBluetoothAudio(wired, btAudioOut, btOuts, btOutAddrs, btOutNames);
         st.headphones = wired || st.headsetBt;
         try {
             AlarmManager am = c.getSystemService(AlarmManager.class);
@@ -432,16 +459,25 @@ public final class StatusCollector {
     private static long lastBtDiagAt;
     private static String lastBtDiagKey = "";
     private static final String[] BT_LEVEL_FIELDS = {
-            "mBatteryLevel", "mBatteryLevelCache", "mBatteryLevels", "batteryLevel"
+            "mBatteryLevel", "mBatteryLevelCache", "mBatteryLevels", "batteryLevel",
+            "mBatteryPercent", "mHeadsetBattery", "mBattery"
     };
     private static final String[] BT_AUDIO_KEYWORDS = {
             "headphone", "headset", "earphone", "earbud", "tws", "buds", "airpod",
             "beats", "speaker", "soundbar", "audio", "music", "耳机", "音箱", "音响"
     };
 
+    private static String shortEx(Throwable t) {
+        if (t == null) return "null";
+        String m = t.getMessage();
+        if (m == null) m = "";
+        if (m.length() > 140) m = m.substring(0, 140);
+        return t.getClass().getSimpleName() + (m.isEmpty() ? "" : "(" + m + ")");
+    }
+
     /**
      * 读蓝牙设备电量原始值：先 getBatteryLevel()（public / declared 两种反射），再试隐藏字段
-     * mBatteryLevel / mBatteryLevelCache 等；任何一步拿到 0..100 就返回，否则 -1。
+     * mBatteryLevel / mBatteryLevelCache / mBatteryPercent 等；任何一步拿到 0..100 就返回，否则 -1。
      * log 非空时把每次尝试的原始值/异常记下来（诊断用）。
      */
     private static int btLevelRaw(BluetoothDevice d, StringBuilder log) {
@@ -577,9 +613,9 @@ public final class StatusCollector {
     }
 
     /**
-     * GATT 设备归类：2=确属音频（地址/名字与音频 profile 一致，或 major=AUDIO_VIDEO / 名字像音频），
-     * 1=未知（class null/0/UNCATEGORIZED，可作「唯一带电量 GATT 设备」兜底），
-     * 0=明确非音频（WEARABLE/PHONE/COMPUTER/IMAGING/NETWORKING/PERIPHERAL/TOY/HEALTH）。
+     * GATT/bonded 设备归类：2=确属音频（地址/名字与音频 profile/音频输出一致或模糊匹配，
+     * 或 major=AUDIO_VIDEO、名字含音频关键词）；1=未知（class null/0/UNCATEGORIZED，可作
+     * 「唯一带电量 GATT 设备」兜底）；0=明确非音频（WEARABLE/PHONE/COMPUTER/IMAGING 等）。
      */
     private static int audioScore(BluetoothDevice d, Set<String> audioAddrs, Set<String> audioNames) {
         if (d == null) return 0;
@@ -589,7 +625,7 @@ public final class StatusCollector {
         String name = safeName(d);
         String lname = name == null ? "" : name.toLowerCase(Locale.US).trim();
         if (!lname.isEmpty() && audioNames.contains(lname)) return 2;
-        // 名字模糊匹配：GATT 设备名可能是 "MINISO-K66 Pro" 而经典设备名带后缀/前缀（或反之）
+        // 名字模糊匹配：GATT/bonded 名可能是 "MINISO-K66 Pro" 而音频输出名带后缀/前缀（或反之）
         if (lname.length() >= 3 && audioNames != null) {
             for (String an : audioNames) {
                 if (an == null || an.length() < 3) continue;
@@ -629,17 +665,20 @@ public final class StatusCollector {
         return (l >= 0 && l <= 100) ? l : -1;
     }
 
-    private static List<BluetoothDevice> connected(BluetoothManager bm, int profile) {
+    /** 读已连接 profile；异常类/消息写进 err（v4.25 诊断：不再吞掉）。 */
+    private static List<BluetoothDevice> connected2(BluetoothManager bm, int profile, String tag,
+                                                    StringBuilder err) {
         try {
             List<BluetoothDevice> l = bm.getConnectedDevices(profile);
             return l == null ? new ArrayList<>() : l;
         } catch (Throwable t) {
+            if (err != null) err.append(tag).append("Err=").append(shortEx(t)).append(";");
             return new ArrayList<>();
         }
     }
 
     private static void collectAddrs(Set<String> out, List<BluetoothDevice> devs) {
-        if (devs == null) return;
+        if (devs == null || out == null) return;
         for (BluetoothDevice d : devs) {
             if (d == null) continue;
             try {
@@ -650,8 +689,13 @@ public final class StatusCollector {
         }
     }
 
+    private static void collectAddrs(Set<String> out, Set<String> in) {
+        if (out == null || in == null) return;
+        for (String a : in) if (a != null && !a.isEmpty()) out.add(a);
+    }
+
     private static void collectNames(Set<String> out, List<BluetoothDevice> devs) {
-        if (devs == null) return;
+        if (devs == null || out == null) return;
         for (BluetoothDevice d : devs) {
             if (d == null) continue;
             try {
@@ -700,140 +744,281 @@ public final class StatusCollector {
         return sb.toString();
     }
 
-    /** 蓝牙诊断日志：设备/电量/选中项/最终图标；状态变化或每 30s 记一次。 */
-    private void btDiag(boolean wired, boolean btAudioOut, boolean headsetBt, int battery,
-                        String picked, String note, String err,
-                        boolean adapterNull, boolean btOn,
-                        List<BluetoothDevice> a2dp, List<BluetoothDevice> sco,
-                        List<BluetoothDevice> leAudio, List<BluetoothDevice> hearing,
-                        List<BluetoothDevice> gatt) {
+    /** 本次连接/设备身份的稳定签名（地址+名字+音频输出列表排序），用于缓存与换设备清空。 */
+    private static String btSignature(Set<String> addrs, Set<String> names, List<String> outs) {
+        java.util.TreeSet<String> t = new java.util.TreeSet<>();
+        if (addrs != null) for (String a : addrs) if (a != null && !a.isEmpty()) t.add("A:" + a);
+        if (names != null) for (String n : names) if (n != null && !n.isEmpty()) t.add("N:" + n);
+        if (outs != null) for (String o : outs) if (o != null) t.add("O:" + o);
+        return t.toString();
+    }
+
+    /** v4.25 蓝牙诊断数据（每次 refresh 填好；只有该打日志时才组装 diag2/settings）。 */
+    private static final class BtDiag {
+        boolean wired, btAudioOut, headsetBt, adapterNull, btOn;
+        int level, cachedLevel, nativeLevel = -1;
+        String picked = "-", note = "", err = "", xtra = "", bondedErr = "";
+        StringBuilder perr = new StringBuilder();
+        String nativeSrc = "", sig = "";
+        List<BluetoothDevice> a2dp, sco, leAudio, hearing, gatt, bonded;
+        List<String> btOuts, remoteDiags;
+        Set<String> btOutAddrs;
+    }
+
+    private String permStr(String p) {
+        try {
+            return c.checkSelfPermission(p)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED ? "granted" : "denied";
+        } catch (Throwable t) {
+            return "err:" + shortEx(t);
+        }
+    }
+
+    /**
+     * 扫 Settings Global/Secure/System 里 key 含 bluetooth/headset/battery/bt/charge/a2dp 的项（只读诊断）。
+     */
+    private List<String> scanSettingsDiag() {
+        List<String> out = new ArrayList<>();
+        try {
+            android.net.Uri[] uris = {
+                    Settings.Global.CONTENT_URI, Settings.Secure.CONTENT_URI,
+                    Settings.System.CONTENT_URI
+            };
+            String[] names = {"global", "secure", "system"};
+            for (int i = 0; i < uris.length; i++) {
+                StringBuilder sb = new StringBuilder("bt diag2 settings[").append(names[i]).append("] ");
+                int n = 0;
+                try (android.database.Cursor cu = c.getContentResolver()
+                        .query(uris[i], null, null, null, null)) {
+                    if (cu != null) {
+                        int ki = cu.getColumnIndex("name");
+                        int vi = cu.getColumnIndex("value");
+                        while (cu.moveToNext() && n < 24) {
+                            String k = ki >= 0 ? cu.getString(ki) : null;
+                            if (k == null) continue;
+                            String kl = k.toLowerCase(Locale.US);
+                            if (!(kl.contains("bluetooth") || kl.contains("headset")
+                                    || kl.contains("earphone") || kl.contains("battery")
+                                    || kl.contains("charge") || kl.contains("bt_")
+                                    || kl.contains("a2dp") || kl.startsWith("bt"))) continue;
+                            String v = vi >= 0 ? cu.getString(vi) : "";
+                            if (v == null) v = "";
+                            if (v.length() > 60) v = v.substring(0, 60) + "…";
+                            if (sb.length() > 820) {
+                                out.add(sb.toString());
+                                sb = new StringBuilder("bt diag2 settings[").append(names[i]).append("] + ");
+                            }
+                            sb.append(k).append('=').append(v.replace('\n', ' ')).append("; ");
+                            n++;
+                        }
+                    }
+                } catch (Throwable t) {
+                    sb.append("err=").append(shortEx(t));
+                }
+                if (sb.length() > 0 && (n > 0 || sb.toString().contains("err="))) out.add(sb.toString());
+            }
+        } catch (Throwable t) {
+            out.add("bt diag2 settings err=" + shortEx(t));
+        }
+        return out;
+    }
+
+    /**
+     * v4.25 诊断日志：一行摘要 `bt diag ...` + 多行 `bt diag2 ...`（权限/异常/音频输出/remote/bonded/
+     * native/cache/settings）；状态变化或 30s 节流。原生视图 dump 由 BtNativeProbe 输出 `btview ...`。
+     */
+    private void btDiag(BtDiag g) {
         long now = SystemClock.uptimeMillis();
         String icon;
-        if (headsetBt) {
-            if (battery >= 0 && battery <= 100) {
-                int lv = Math.max(5, Math.min(100, battery));
+        if (g.headsetBt) {
+            if (g.level >= 0 && g.level <= 100) {
+                int lv = Math.max(5, Math.min(100, g.level));
                 int q = Math.max(5, Math.min(100, Math.round(lv / 5f) * 5));
                 icon = String.format(Locale.US, "bt_%02d", q);
             } else {
                 icon = "bt.png";
             }
-        } else if (wired) {
+        } else if (g.wired) {
             icon = "headphones.png";
         } else {
             icon = "none";
         }
-        String key = headsetBt + "|" + battery + "|" + picked + "|" + icon + "|" + note
-                + "|" + a2dp.size() + sco.size() + leAudio.size() + hearing.size() + gatt.size()
-                + "|" + namesKey(a2dp) + namesKey(sco) + namesKey(leAudio)
-                + namesKey(hearing) + namesKey(gatt) + "|" + wired + "|" + btAudioOut;
+        String key = g.headsetBt + "|" + g.level + "|" + g.picked + "|" + icon + "|" + g.note
+                + "|" + g.wired + "|" + g.btAudioOut + "|" + g.btOn + "|" + g.err
+                + "|" + g.perr.toString() + "|" + g.xtra + "|" + g.bondedErr + "|" + g.nativeLevel
+                + "|" + g.cachedLevel + "|" + g.sig + "|" + g.btOuts
+                + "|" + namesKey(g.a2dp) + namesKey(g.sco) + namesKey(g.leAudio)
+                + namesKey(g.hearing) + namesKey(g.gatt) + namesKey(g.bonded);
         if (now - lastBtDiagAt < BT_DIAG_GAP_MS && key.equals(lastBtDiagKey)) return;
         lastBtDiagAt = now;
         lastBtDiagKey = key;
+
+        // 摘要（保留 v4.24 的 bt diag 格式，便于对照）
         StringBuilder sb = new StringBuilder("bt diag ");
-        sb.append("btOn=").append(btOn).append(" adapter=").append(adapterNull ? "null" : "ok");
-        if (err != null && !err.isEmpty()) sb.append(" err=").append(err);
-        sb.append(" wired=").append(wired).append(" audioOut=").append(btAudioOut)
-                .append(" headsetBt=").append(headsetBt).append(" level=").append(battery)
-                .append(" icon=").append(icon).append(" picked=").append(picked);
-        if (note != null && !note.isEmpty()) sb.append(" note=").append(note);
-        appendDevs(sb, "a2dp", a2dp);
-        appendDevs(sb, "sco", sco);
-        appendDevs(sb, "le", leAudio);
-        appendDevs(sb, "hear", hearing);
-        appendDevs(sb, "gatt", gatt);
+        sb.append("btOn=").append(g.btOn).append(" adapter=").append(g.adapterNull ? "null" : "ok");
+        if (g.err != null && !g.err.isEmpty()) sb.append(" err=").append(g.err);
+        sb.append(" wired=").append(g.wired).append(" audioOut=").append(g.btAudioOut)
+                .append(" headsetBt=").append(g.headsetBt).append(" level=").append(g.level)
+                .append(" icon=").append(icon).append(" picked=").append(g.picked);
+        if (g.note != null && !g.note.isEmpty()) sb.append(" note=").append(g.note);
+        appendDevs(sb, "a2dp", g.a2dp);
+        appendDevs(sb, "sco", g.sco);
+        appendDevs(sb, "le", g.leAudio);
+        appendDevs(sb, "hear", g.hearing);
+        appendDevs(sb, "gatt", g.gatt);
         IslandGlass.always(sb.toString());
+
+        // diag2 1: 权限 & uid
+        IslandGlass.always("bt diag2 perms uid=" + android.os.Process.myUid()
+                + " btConnect=" + permStr("android.permission.BLUETOOTH_CONNECT")
+                + " bt=" + permStr("android.permission.BLUETOOTH")
+                + " btAdmin=" + permStr("android.permission.BLUETOOTH_ADMIN")
+                + " btScan=" + permStr("android.permission.BLUETOOTH_SCAN"));
+        // diag2 2: 异常
+        IslandGlass.always("bt diag2 errs btOn=" + g.btOn + " adapter=" + (g.adapterNull ? "null" : "ok")
+                + " err=" + trunc(g.err, 200) + " profileErr=" + trunc(g.perr.toString(), 700)
+                + " xtra=" + trunc(g.xtra, 400) + " bondedErr=" + trunc(g.bondedErr, 200));
+        // diag2 3: AudioManager 蓝牙音频输出
+        IslandGlass.always("bt diag2 audioOuts(n)=" + g.btOuts
+                + " addrs=" + g.btOutAddrs);
+        // diag2 4: getRemoteDevice + bonded + native/cache
+        StringBuilder rb = new StringBuilder("bt diag2 remote=");
+        if (g.remoteDiags == null || g.remoteDiags.isEmpty()) rb.append("[]");
+        else rb.append(g.remoteDiags);
+        rb.append(" nativeLevel=").append(g.nativeLevel).append(" nativeSrc=").append(g.nativeSrc)
+                .append(" cached=").append(g.cachedLevel)
+                .append(" sig=").append(Integer.toHexString(g.sig == null ? 0 : g.sig.hashCode()));
+        IslandGlass.always(rb.toString());
+        StringBuilder bb = new StringBuilder("bt diag2 bonded(")
+                .append(g.bonded == null ? 0 : g.bonded.size()).append(")=");
+        if (g.bonded == null || g.bonded.isEmpty()) bb.append("[]");
+        else {
+            bb.append("[");
+            for (int i = 0; i < g.bonded.size(); i++) {
+                if (i > 0) bb.append("; ");
+                bb.append(devDiag(g.bonded.get(i)));
+            }
+            bb.append("]");
+        }
+        IslandGlass.always(bb.toString());
+        // diag2 5: settings 扫描
+        try {
+            for (String line : scanSettingsDiag()) IslandGlass.always(line);
+        } catch (Throwable t) {
+            IslandGlass.always("bt diag2 settings err=" + shortEx(t));
+        }
+    }
+
+    private static String trunc(String s, int max) {
+        if (s == null) return "";
+        return s.length() > max ? s.substring(0, max) + "…" : s;
     }
 
     /**
-     * 重算 st.headsetBt / st.headsetBattery：
-     * 1) 蓝牙音频设备 = 蓝牙音频输出（A2DP/SCO/LE Audio）或音频 profile（A2DP/HEADSET/LE_AUDIO/助听器）已连接；
-     * 2) 电量优先取音频 profile 设备的 getBatteryLevel()（A2DP → SCO → LE_AUDIO → 助听器）；
-     * 3) 都没有时，从 GATT 已连接设备里挑：先明确音频类（地址/名字与音频 profile 一致、class 主类
-     *    AUDIO_VIDEO、名字像耳机），再「唯一一个带合法电量的未知类 GATT 设备」兜底；
-     *    明确非音频类（WEARABLE/PHONE/COMPUTER/IMAGING 等）一律排除，避免把手表/手环电量当耳机；
-     * 4) 每次刷新重算，取不到/非法值就归 -1，不保留旧值；并写 `bt diag` 日志便于真机定位。
+     * 重算 st.headsetBt / st.headsetBattery（v4.25 多来源，优先级从高到低）：
+     * (a) A2DP→SCO→LE_AUDIO→助听器 profile 设备，再 GATT 音频类/唯一未知类；
+     * (b) AudioManager 蓝牙音频输出地址 → ba.getRemoteDevice(addr) → btLevelRaw()；
+     * (c) bonded 设备里像音频的（名字/class/模糊名字/地址；或唯一 bonded）→ btLevelRaw()；
+     * (d) 原生状态栏/QS 状态行视图（BtNativeProbe：drawable level / 文本% / 字段&方法）；
+     * (e) 本次连接期间最后一次合法电量（设备签名变化或断开即清空）；
+     * 都拿不到才 -1（BarRenderer 画 bt.png，不伪造 100%）。音量为 0..100，每次 refresh 重算。
      */
-    private void readBluetoothAudio(boolean wired, boolean btAudioOut) {
+    private void readBluetoothAudio(boolean wired, boolean btAudioOut,
+                                    List<String> btOuts, Set<String> btOutAddrs,
+                                    Set<String> btOutNames) {
+        BtDiag g = new BtDiag();
+        g.wired = wired;
+        g.btAudioOut = btAudioOut;
+        g.btOuts = btOuts != null ? btOuts : new ArrayList<>();
+        g.btOutAddrs = btOutAddrs != null ? btOutAddrs : new HashSet<>();
+        g.a2dp = new ArrayList<>();
+        g.sco = new ArrayList<>();
+        g.leAudio = new ArrayList<>();
+        g.hearing = new ArrayList<>();
+        g.gatt = new ArrayList<>();
+        g.bonded = new ArrayList<>();
+        g.remoteDiags = new ArrayList<>();
         boolean audio = btAudioOut;
         int level = -1;
         String picked = btAudioOut ? "audio-output(no-level)" : "-";
         String note = "";
-        List<BluetoothDevice> a2dp = new ArrayList<>();
-        List<BluetoothDevice> sco = new ArrayList<>();
-        List<BluetoothDevice> leAudio = new ArrayList<>();
-        List<BluetoothDevice> hearing = new ArrayList<>();
-        List<BluetoothDevice> gatt = new ArrayList<>();
-        boolean adapterNull = true;
-        boolean btOn = false;
-        String err = "";
+        BluetoothManager bm = null;
+        BluetoothAdapter ba = null;
         try {
-            BluetoothManager bm = c.getSystemService(BluetoothManager.class);
-            BluetoothAdapter ba = bm == null ? null : bm.getAdapter();
-            adapterNull = ba == null;
+            bm = c.getSystemService(BluetoothManager.class);
+            ba = bm == null ? null : bm.getAdapter();
+            g.adapterNull = ba == null;
             if (bm != null && ba != null) {
                 try {
-                    btOn = ba.isEnabled();
+                    g.btOn = ba.isEnabled();
                 } catch (Throwable t) {
-                    // 个别 ROM 上 isEnabled() 受权限限制：退回 getState()
+                    g.xtra += "isEnabled!=" + shortEx(t) + ";";
                     try {
-                        btOn = ba.getState() == BluetoothAdapter.STATE_ON;
+                        g.btOn = ba.getState() == BluetoothAdapter.STATE_ON;
                     } catch (Throwable t2) {
-                        err += "state!";
+                        g.xtra += "getState!=" + shortEx(t2) + ";";
                     }
                 }
-                // 不管 isEnabled() 结果如何都尝试读已连接列表：个别 ROM 上 isEnabled() 会因权限返回
-                // false/抛异常，但音频输出仍在；列表本身失败时 connected() 返回空，不影响后面。
-                a2dp = connected(bm, BluetoothProfile.A2DP);
-                sco = connected(bm, BluetoothProfile.HEADSET);
-                leAudio = connected(bm, BluetoothProfile.LE_AUDIO);
-                hearing = connected(bm, 21); // HEARING_AID，常量非 public 时用数值兜底
-                gatt = connected(bm, BluetoothProfile.GATT);
-                if (!btOn) err += "off?";
+                g.a2dp = connected2(bm, BluetoothProfile.A2DP, "a2dp", g.perr);
+                g.sco = connected2(bm, BluetoothProfile.HEADSET, "sco", g.perr);
+                g.leAudio = connected2(bm, BluetoothProfile.LE_AUDIO, "le", g.perr);
+                g.hearing = connected2(bm, 21, "hear", g.perr);
+                g.gatt = connected2(bm, BluetoothProfile.GATT, "gatt", g.perr);
+                try {
+                    java.util.Set<BluetoothDevice> bs = ba.getBondedDevices();
+                    if (bs != null) g.bonded.addAll(bs);
+                } catch (Throwable t) {
+                    g.bondedErr = shortEx(t);
+                }
+                if (!g.btOn) g.xtra += "isEnabled=false;";
             } else {
-                err += "nobt";
+                g.xtra += "nobt;";
             }
         } catch (Throwable t) {
-            err += t.getClass().getSimpleName();
+            g.xtra += "btInit!=" + shortEx(t) + ";";
         }
-        if (!a2dp.isEmpty() || !sco.isEmpty() || !leAudio.isEmpty() || !hearing.isEmpty()) {
+        if (!g.a2dp.isEmpty() || !g.sco.isEmpty() || !g.leAudio.isEmpty() || !g.hearing.isEmpty()) {
             audio = true;
         }
         Set<String> audioAddrs = new HashSet<>();
         Set<String> audioNames = new HashSet<>();
-        collectAddrs(audioAddrs, a2dp);
-        collectAddrs(audioAddrs, sco);
-        collectAddrs(audioAddrs, leAudio);
-        collectAddrs(audioAddrs, hearing);
-        collectNames(audioNames, a2dp);
-        collectNames(audioNames, sco);
-        collectNames(audioNames, leAudio);
-        collectNames(audioNames, hearing);
+        collectAddrs(audioAddrs, g.a2dp);
+        collectAddrs(audioAddrs, g.sco);
+        collectAddrs(audioAddrs, g.leAudio);
+        collectAddrs(audioAddrs, g.hearing);
+        collectAddrs(audioAddrs, g.btOutAddrs);
+        collectNames(audioNames, g.a2dp);
+        collectNames(audioNames, g.sco);
+        collectNames(audioNames, g.leAudio);
+        collectNames(audioNames, g.hearing);
+        if (btOutNames != null) audioNames.addAll(btOutNames);
+        g.sig = btSignature(audioAddrs, audioNames, g.btOuts);
 
-        // 1) 音频 profile 设备自己的电量（A2DP → SCO → LE_AUDIO → 助听器）
+        // (a1) 音频 profile 设备自己的电量（A2DP → SCO → LE_AUDIO → 助听器）
         int[] lv = new int[]{-1};
         BluetoothDevice bd;
-        if (level < 0 && (bd = bestLevelDevice(a2dp, lv)) != null) {
+        if (level < 0 && (bd = bestLevelDevice(g.a2dp, lv)) != null) {
             level = lv[0];
             picked = "a2dp:" + devShort(bd);
         }
-        if (level < 0 && (bd = bestLevelDevice(sco, lv)) != null) {
+        if (level < 0 && (bd = bestLevelDevice(g.sco, lv)) != null) {
             level = lv[0];
             picked = "sco:" + devShort(bd);
         }
-        if (level < 0 && (bd = bestLevelDevice(leAudio, lv)) != null) {
+        if (level < 0 && (bd = bestLevelDevice(g.leAudio, lv)) != null) {
             level = lv[0];
             picked = "le_audio:" + devShort(bd);
         }
-        if (level < 0 && (bd = bestLevelDevice(hearing, lv)) != null) {
+        if (level < 0 && (bd = bestLevelDevice(g.hearing, lv)) != null) {
             level = lv[0];
             picked = "hearing:" + devShort(bd);
         }
 
-        // 2) GATT fallback
-        if (level < 0 && !gatt.isEmpty()) {
+        // (a2) GATT fallback（保留 v4.24 规则）
+        if (level < 0 && !g.gatt.isEmpty()) {
             List<BluetoothDevice> unknownWithLevel = new ArrayList<>();
             int gattAudioCount = 0;
-            for (BluetoothDevice d : gatt) {
+            for (BluetoothDevice d : g.gatt) {
                 if (d == null) continue;
                 int score = audioScore(d, audioAddrs, audioNames);
                 if (score == 2) {
@@ -848,7 +1033,6 @@ public final class StatusCollector {
                     int l = btLevel(d);
                     if (l >= 0) unknownWithLevel.add(d);
                 }
-                // score == 0：明确非音频（手表/手环/手机/电脑等），不取电量
             }
             if (level < 0 && unknownWithLevel.size() == 1) {
                 BluetoothDevice d = unknownWithLevel.get(0);
@@ -859,8 +1043,6 @@ public final class StatusCollector {
                     picked = "gatt-unknown-single:" + devShort(d);
                 }
             } else if (level < 0 && unknownWithLevel.size() > 1) {
-                // 多个未知类 GATT 设备都带电量：若恰好只有一个是经典/双模（耳机多为 classic/dual，
-                // 手表/手环多为纯 LE），选它；否则保持未知不瞎猜。
                 BluetoothDevice classic = null;
                 int classicCount = 0;
                 for (BluetoothDevice d : unknownWithLevel) {
@@ -884,11 +1066,109 @@ public final class StatusCollector {
             }
             if (!audio && gattAudioCount > 0) audio = true;
         }
-        st.headsetBt = audio;
-        st.headsetBattery = validLevel(level);
+
+        // (b) AudioManager 蓝牙音频输出地址 → ba.getRemoteDevice(addr) → btLevelRaw()
+        if (ba != null && !g.btOutAddrs.isEmpty()) {
+            for (String addr : g.btOutAddrs) {
+                if (addr == null || addr.isEmpty()) continue;
+                BluetoothDevice rd = null;
+                String re = "";
+                try {
+                    rd = ba.getRemoteDevice(addr);
+                } catch (Throwable t) {
+                    re = shortEx(t);
+                }
+                if (rd == null) {
+                    g.remoteDiags.add(addr + "->" + (re.isEmpty() ? "null" : re));
+                    continue;
+                }
+                StringBuilder t = new StringBuilder();
+                int l = validLevel(btLevelRaw(rd, t));
+                g.remoteDiags.add(addr + "->" + devShort(rd) + " lvl=" + l + "[" + t + "]");
+                if (l >= 0 && level < 0) {
+                    level = l;
+                    picked = "audioout-remote:" + devShort(rd);
+                }
+            }
+        }
+
+        // (c) bonded 设备里像音频的（或唯一 bonded）→ btLevelRaw()
+        // 只在已经确认蓝牙耳机连接（audio=true）时取电量；bonded 只表示配对过，不能据此把
+        // headsetBt 置 true（否则耳机断开后可能用缓存的 bonded 电量把图标又点亮）。
+        if (level < 0 && audio && !g.bonded.isEmpty()) {
+            List<BluetoothDevice> candBond = new ArrayList<>();
+            for (BluetoothDevice d : g.bonded) {
+                if (d != null && audioScore(d, audioAddrs, audioNames) >= 2) candBond.add(d);
+            }
+            if (candBond.isEmpty()) {
+                List<BluetoothDevice> maybe = new ArrayList<>();
+                for (BluetoothDevice d : g.bonded) {
+                    if (d != null && audioScore(d, audioAddrs, audioNames) == 1) maybe.add(d);
+                }
+                if (maybe.size() == 1) candBond.add(maybe.get(0));
+                else if (g.bonded.size() == 1) candBond.add(g.bonded.get(0));
+            }
+            if (!candBond.isEmpty()) {
+                BluetoothDevice bd2 = bestLevelDevice(candBond, lv);
+                if (bd2 != null) {
+                    level = lv[0];
+                    picked = "bonded:" + devShort(bd2);
+                }
+            }
+        }
+
+        // (d) 原生状态栏/QS 状态行视图挖掘（BtNativeProbe；内部 30s/签名节流 + 输出 btview 日志）
+        if (audio) {
+            try {
+                IosStatusBar sb = IosStatusBar.current();
+                View[] roots = sb != null ? sb.btProbeRoots() : null;
+                // QShadeBar 目标行已找到后把 "q" 加进探测签名：QS 打开后立刻重扫原生行，不等 30s
+                boolean qsRoots = false;
+                try {
+                    qsRoots = QShadeBar.btProbeRoots() != null;
+                } catch (Throwable ignored) {
+                }
+                g.nativeLevel = BtNativeProbe.probe(c, roots, g.sig + "|" + (qsRoots ? "q" : "-"));
+                g.nativeSrc = BtNativeProbe.lastSource();
+            } catch (Throwable t) {
+                g.xtra += "nativeProbe!=" + shortEx(t) + ";";
+            }
+            if (level < 0 && g.nativeLevel >= 0) {
+                level = g.nativeLevel;
+                picked = "native:" + g.nativeSrc;
+            }
+        }
+
+        // (e) 本次连接缓存：断开/设备切换清空；没新值但有旧值则沿用
+        if (!audio) {
+            lastBtLevel = -1;
+            lastBtSig = "";
+            try {
+                BtNativeProbe.reset();
+            } catch (Throwable ignored) {
+            }
+        } else {
+            if (!g.sig.equals(lastBtSig)) {
+                lastBtLevel = -1;
+                lastBtSig = g.sig;
+            }
+            g.cachedLevel = lastBtLevel;
+            if (level < 0 && lastBtLevel >= 0) {
+                level = lastBtLevel;
+                picked = "cache(prev=" + lastBtLevel + ")";
+                note += (note.isEmpty() ? "" : ",") + "cache-hit";
+            }
+            if (level >= 0) lastBtLevel = level;
+        }
+
+        g.headsetBt = audio;
+        g.level = audio ? validLevel(level) : -1;
+        g.picked = picked;
+        g.note = note;
+        st.headsetBt = g.headsetBt;
+        st.headsetBattery = g.level;
         try {
-            btDiag(wired, btAudioOut, st.headsetBt, st.headsetBattery, picked, note, err,
-                    adapterNull, btOn, a2dp, sco, leAudio, hearing, gatt);
+            btDiag(g);
         } catch (Throwable ignored) {
         }
     }
