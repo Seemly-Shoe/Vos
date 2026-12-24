@@ -66,7 +66,9 @@ final class QShadeBar {
     private static final long PROVIDER_CACHE_MS = 1500L;
     // 真正进入控制中心/完全展开才显示：展开比例 >= 0.985 显示；已显示时 < 0.90 才隐藏（迟滞防闪）
     private static final float SHOW_THRESHOLD = 0.985f;
-    private static final float HIDE_THRESHOLD = 0.90f;
+    // 关闭时保持 overlay 一直盖住 QS 状态栏行，直到控制中心几乎完全收起（0.05），
+    // 避免 0.9→0 收起过程中原生状态栏行（运营商/5G/电池）闪一下。
+    private static final float HIDE_THRESHOLD = 0.05f;
     private static final long TICK_VISIBLE_MS = 100L;
     private static final long TICK_HIDDEN_MS = 200L;
     private static final long SCAN_GAP_MS = 1500L;
@@ -286,7 +288,7 @@ final class QShadeBar {
                 qf = qsCenterFraction(now);
                 nf = panelViewFraction(now);
                 mf = Math.max(Math.max(sf, pf), Math.max(qf, nf));
-                // 迟滞：未显示时 >=0.985 才显示；已显示时 >=0.90 继续显示，<0.90 才隐藏
+                // 迟滞：未显示时 >=0.985 才显示；已显示时 >=0.05 继续显示，<0.05 才隐藏
                 expanded = lastVisible ? (mf >= HIDE_THRESHOLD) : (mf >= SHOW_THRESHOLD);
                 if (expanded && !IosStatusBar.screenOffConfirmed()) {
                     host = hostRef.get();
