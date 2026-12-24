@@ -71,8 +71,13 @@ final class QShadeBar {
     private static final long TICK_VISIBLE_MS = 100L;
     private static final long TICK_HIDDEN_MS = 200L;
     private static final long SCAN_GAP_MS = 1500L;
+    private static final String STYLE_IOS = "ios";
+    private static final String STYLE_CLASSIC = "classic";
+    private static final float CC_VIEW_Z = 3900f;
 
     private static volatile QShadeBar INSTANCE;
+    /** 捕获到的 ShadeController 实例：IosCC.collapse() 用它真正收起控制中心。 */
+    private static volatile Object shadeController;
     private static volatile boolean qsCustom = true;
     private static volatile long qsCustomAt;
     /** NotificationPanelViewController.mExpandedFraction（hook 实时更新）。 */
@@ -101,7 +106,13 @@ final class QShadeBar {
     private String lastKeepLogRow = "";
     private boolean loggedVisible;
     private boolean loggedQsc;
+    private String loggedStyle = "";
     private int cachedBarHeight;
+    /** cc_style：provider 新键；"ios"(默认) 全屏仿 iOS 面板 / "classic" 保持 v4.28 经典三页。 */
+    private String ccStyle = STYLE_IOS;
+    private IosControlCenterView ccView;
+    private boolean ccShown;
+    private boolean iosModeOn;
 
     // ---- vivo 控制中心状态栏行 ----
     private static final class RowInfo {
@@ -148,7 +159,7 @@ final class QShadeBar {
                             }
                             enforceHidden();
                         }
-                        if (lastVisible) {
+                        if (lastVisible && !iosModeOn) {
                             syncGeometry(false);
                         }
                     } catch (Throwable ignored) {
@@ -174,6 +185,11 @@ final class QShadeBar {
             q.hookPanelFraction(cl);
         } catch (Throwable t) {
             Log.w(TAG, "shade panel fraction hook failed", t);
+        }
+        try {
+            q.hookShadeController(cl);
+        } catch (Throwable t) {
+            Log.w(TAG, "shade controller hook failed", t);
         }
         q.main.postDelayed(q.tick, 800L);
         IslandGlass.always("shadebar installed");
@@ -231,6 +247,7 @@ final class QShadeBar {
     private void onHost(ViewGroup v) {
         View old = hostRef.get();
         if (old != null && old != v) {
+            hideIos();
             restoreHidden();
             removePreDraw();
             rowInfo = null;
@@ -240,6 +257,61 @@ final class QShadeBar {
             gateLeafLogged = false;
         }
         hostRef = new WeakReference<View>(v);
+    }
+
+    private void hookShadeController(ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName("com.android.systemui.shade.ShadeControllerSceneImpl", false, cl);
+            java.lang.reflect.Constructor<?>[] ctors = c.getDeclaredConstructors();
+            java.lang.reflect.Constructor<?> ctor = null;
+            for (java.lang.reflect.Constructor<?> x : ctors) {
+                if (ctor == null || x.getParameterTypes().length > ctor.getParameterTypes().length) ctor = x;
+            }
+            if (ctor == null) return;
+            module.hook(ctor).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    shadeController = chain.getThisObject();
+                } catch (Throwable ignored) {
+                }
+                return r;
+            });
+            IslandGlass.always("shadebar shade-controller hook=ok");
+        } catch (Throwable t) {
+            IslandGlass.always("shadebar shade-controller hook=miss " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** IosCC.collapse() 调用：优先用 ShadeController.collapseShade() 收起控制中心。 */
+    static boolean collapseNow() {
+        Object sc = shadeController;
+        if (sc == null) return false;
+        try {
+            try {
+                java.lang.reflect.Method m = sc.getClass().getMethod("collapseShade");
+                m.setAccessible(true);
+                m.invoke(sc);
+                return true;
+            } catch (Throwable ignored) {
+            }
+            try {
+                java.lang.reflect.Method m = sc.getClass().getMethod("collapseShade", boolean.class);
+                m.setAccessible(true);
+                m.invoke(sc, false);
+                return true;
+            } catch (Throwable ignored) {
+            }
+            try {
+                java.lang.reflect.Method m = sc.getClass().getMethod("instantCollapseShade");
+                m.setAccessible(true);
+                m.invoke(sc);
+                return true;
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "collapseNow failed", t);
+        }
+        return false;
     }
 
     private void hookPanelFraction(ClassLoader cl) {
@@ -299,6 +371,9 @@ final class QShadeBar {
             qs = readQsCustom(now);
             customOn = qs;
         }
+        boolean iosMode = customOn && STYLE_IOS.equals(ccStyle);
+        iosModeOn = iosMode;
+        if (!iosMode) hideIos();
         if (customOn) {
             sf = IosStatusBar.shadeFraction();
             pf = panelFraction;
@@ -333,12 +408,16 @@ final class QShadeBar {
                             + " rowWH=" + rr.getWidth() + "x" + rr.getHeight()
                             + " mf=" + round2(mf) + " qf=" + round2(qf) + " qsc=" + qs);
                 }
-                if (expanded && !IosStatusBar.screenOffConfirmed()) {
+                if (!iosMode && expanded && !IosStatusBar.screenOffConfirmed()) {
                     View row = info.row;
                     if (row.getWidth() > 0 && row.getHeight() > 0 && !badRow(row, host)) {
                         visible = true;
                     }
                 }
+            }
+            if (iosMode && expanded && !IosStatusBar.screenOffConfirmed() && host != null) {
+                // iOS 全屏面板不依赖 vivo 行 rect：host 可用 + 展开阈值（0.985/0.05）即可显示
+                visible = true;
             }
         } else {
             // 只有 qs_custom_v2=false 或 enabled=false 才恢复原生行 alpha（允许下一 tick 重新检测）
@@ -354,7 +433,36 @@ final class QShadeBar {
             }
         }
 
-        if (customOn && visible) {
+        if (customOn && iosMode) {
+            if (visible && host != null) {
+                // 顶部状态栏 overlay：IosBarView 定位到屏幕顶部 (0,0)，与 CC 面板同步显隐；z=4000 在 CC 之上
+                if (overlay == null) createOverlay(host.getContext());
+                IosBarView b = overlay;
+                if (b != null) {
+                    try {
+                        IosStatusBar s = IosStatusBar.current();
+                        IosBarView mainBar = s != null ? s.mainBarForTint() : null;
+                        if (mainBar != null && mainBar != b) b.shareStateFrom(mainBar);
+                        if (b.getParent() != host) attachOverlay((ViewGroup) host);
+                        if (b.getParent() == host) {
+                            updateHeight(b);
+                            if (mainBar != null && mainBar.getContentCenterY() > 0f) {
+                                b.setContentCenterY(mainBar.getContentCenterY());
+                            }
+                            syncTint(b);
+                            b.setOverlayGuards(0f, 0f);
+                            b.setTranslationY(-host.getPaddingTop());
+                            if (b.getVisibility() != View.VISIBLE) b.setVisibility(View.VISIBLE);
+                            b.setTranslationZ(4000f);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "shadebar ios top overlay failed", t);
+                    }
+                }
+                showIos((ViewGroup) host);
+                if (b != null && b.getParent() == host) b.bringToFront();
+            }
+        } else if (customOn && visible) {
             if (overlay == null) createOverlay(host.getContext());
             IosBarView b = overlay;
             if (b == null) {
@@ -399,6 +507,7 @@ final class QShadeBar {
                 if (overlay != null && overlay.getVisibility() != View.GONE) {
                     overlay.setVisibility(View.GONE);
                 }
+                if (iosMode) hideIos();
                 enforceHidden();
             }
         }
@@ -414,7 +523,8 @@ final class QShadeBar {
                     .append(" mf=").append(round2(mf))
                     .append(" sf=").append(round2(sf)).append(" pf=").append(round2(pf))
                     .append(" qf=").append(round2(qf)).append(" nf=").append(round2(nf))
-                    .append(" kh=").append(keepHidden ? 1 : 0);
+                    .append(" kh=").append(keepHidden ? 1 : 0)
+                    .append(" style=").append(iosMode ? "ios" : "classic");
             RowInfo li = info != null ? info : rowInfo;
             if (li != null && li.row != null) {
                 sb.append(" row=").append(li.name)
@@ -436,6 +546,74 @@ final class QShadeBar {
         if (enabled && loggedQsc != qs) {
             loggedQsc = qs;
             IslandGlass.always("shadebar qs_custom_v2=" + qs);
+        }
+        if (enabled && !ccStyle.equals(loggedStyle)) {
+            loggedStyle = ccStyle;
+            IslandGlass.always("shadebar cc_style=" + ccStyle);
+        }
+    }
+
+    // ------------------------------------------------------------------ iOS full-screen CC view
+
+    private void attachIosView(ViewGroup host) {
+        if (host == null) return;
+        IosControlCenterView v = ccView;
+        try {
+            if (v == null) {
+                v = new IosControlCenterView(host.getContext());
+                v.setTag("ioscc_view");
+                v.setVisibility(View.GONE);
+                v.setTranslationZ(CC_VIEW_Z);
+                ccView = v;
+            }
+            if (v.getParent() != host) {
+                ViewParent old = v.getParent();
+                if (old instanceof ViewGroup) ((ViewGroup) old).removeView(v);
+                ViewGroup.LayoutParams lp;
+                if (host instanceof FrameLayout) {
+                    lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                } else {
+                    lp = new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                }
+                host.addView(v, lp);
+            }
+            v.setTranslationZ(CC_VIEW_Z);
+            v.setTopInset(overlayHeight());
+        } catch (Throwable t) {
+            Log.w(TAG, "shadebar ios cc attach failed", t);
+        }
+    }
+
+    private void showIos(ViewGroup host) {
+        attachIosView(host);
+        IosControlCenterView v = ccView;
+        if (v == null) return;
+        try {
+            if (v.getVisibility() != View.VISIBLE) v.setVisibility(View.VISIBLE);
+            v.setTopInset(overlayHeight());
+            v.setTranslationZ(CC_VIEW_Z);
+            if (!ccShown) {
+                ccShown = true;
+                v.onShown();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "shadebar ios show failed", t);
+        }
+    }
+
+    private void hideIos() {
+        IosControlCenterView v = ccView;
+        if (v == null) return;
+        try {
+            if (v.getVisibility() != View.GONE) v.setVisibility(View.GONE);
+            if (ccShown) {
+                ccShown = false;
+                v.onHidden();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "shadebar ios hide failed", t);
         }
     }
 
@@ -463,10 +641,23 @@ final class QShadeBar {
             if (c == null) return qsCustom; // 还没拿到 Context，不写缓存，下个 tick 再试
             qsCustomAt = now;
             Bundle b = c.getContentResolver().call(Uri.parse(PROVIDER), "get", null, null);
-            if (b != null && b.containsKey("qs_custom_v2")) {
-                qsCustom = b.getBoolean("qs_custom_v2", true);
+            if (b != null) {
+                if (b.containsKey("qs_custom_v2")) {
+                    qsCustom = b.getBoolean("qs_custom_v2", true);
+                } else {
+                    qsCustom = true;
+                }
+                if (b.containsKey("cc_style")) {
+                    String st = b.getString("cc_style");
+                    ccStyle = STYLE_CLASSIC.equalsIgnoreCase(st == null ? "" : st.trim())
+                            ? STYLE_CLASSIC : STYLE_IOS;
+                } else {
+                    // 新键未写入/旧 provider：默认 ios
+                    ccStyle = STYLE_IOS;
+                }
             } else {
                 qsCustom = true;
+                ccStyle = STYLE_IOS;
             }
         } catch (Throwable t) {
             qsCustomAt = now;
@@ -609,6 +800,7 @@ final class QShadeBar {
         }
         if (v != null) {
             if (v != hooked) {
+                hideIos();
                 restoreHidden();
                 removePreDraw();
                 rowInfo = null;

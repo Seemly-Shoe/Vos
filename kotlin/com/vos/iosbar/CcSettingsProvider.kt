@@ -31,6 +31,7 @@ class CcSettingsProvider : ContentProvider() {
             putBoolean("music_card_custom", p.getBoolean("music_card_custom", false))
             putString("qs_seven_order", p.getString("qs_seven_order", "") ?: "")
             putString("qs_seven_disc_colors", p.getString("qs_seven_disc_colors", "") ?: "")
+            putString("cc_style", p.getString("cc_style", "ios") ?: "ios")
         }
     }
 

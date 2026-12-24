@@ -149,7 +149,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.28"
+private const val VERSION = "v4.29"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1217,7 +1217,7 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
         FeatureEntry("状态栏", "总开关、时钟、电池字重与额外图标", CouiIcons.Filled.Battery, Detail.StatusBar),
         FeatureEntry(
             "控制中心",
-            "工具栏、七合一磁贴、音乐卡片与 iOS 互动定制",
+            "仿 iOS 全屏控制中心、经典三页与工具栏/七合一定制",
             ImageVector.vectorResource(R.drawable.ic_set_12_sliders),
             Detail.ControlCenter,
         ),
@@ -1266,23 +1266,25 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
 // ---------- 控制中心（对接参考控制中心） ----------
 
 /**
- * 控制中心设置页：本地 SharedPreferences("settings") 管 5 个开关 + 七合一磁贴开关 + 七合一编辑入口。
+ * 控制中心设置页：本地 SharedPreferences("settings") 管 5 个开关 + 七合一磁贴开关 + 控制中心样式 + 七合一编辑入口。
  *
  * 参考控制中心类（合并进主 classes.dex 的 com.doubao.hidecelltype.*）经 CcSettingsProvider
  * （authority com.vos.iosbar.controlcenter.set）读取本应用本地 SharedPreferences("settings")，
  * 所以这里直接读写同一份本地偏好（不走 Remote/config 组）。
  * 默认值按参考：qs_custom_v2=true、qs_toolbar=true、ios_interaction=true、music_card_custom=false；
- * qs_seven_on（七合一磁贴开关）默认 true。
+ * qs_seven_on（七合一磁贴开关）默认 true；cc_style 默认 "ios"（仿 iOS 控制中心），"classic" 为经典三页。
  */
 @Composable
 private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean, onOpenEditor: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var custom by remember { mutableStateOf(prefs.getBoolean("qs_custom_v2", true)) }
+    var style by remember { mutableStateOf(if (prefs.getString("cc_style", "ios") == "classic") "classic" else "ios") }
     var toolbar by remember { mutableStateOf(prefs.getBoolean("qs_toolbar", true)) }
     var sevenOn by remember { mutableStateOf(prefs.getBoolean("qs_seven_on", true)) }
     var ios by remember { mutableStateOf(prefs.getBoolean("ios_interaction", true)) }
     var music by remember { mutableStateOf(prefs.getBoolean("music_card_custom", false)) }
+    val classicStyle = style == "classic"
 
     Group(colors = colors) {
         SwitchRow(
@@ -1295,6 +1297,25 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean, onOpenEd
             custom = v
         }
         Divider()
+        PickerRow(
+            title = "控制中心样式",
+            summary = "仿 iOS 全屏控制中心 / 经典三页（原生 QS + 音乐卡片 + 七合一）；切换后重新下拉控制中心生效",
+            valueText = if (classicStyle) "经典三页" else "仿 iOS 控制中心",
+            items = listOf(
+                CouiMenuItem(value = "ios", text = "仿 iOS 控制中心", selected = !classicStyle),
+                CouiMenuItem(value = "classic", text = "经典三页", selected = classicStyle),
+            ),
+            enabled = ready,
+        ) { v ->
+            prefs.edit().putString("cc_style", v).apply()
+            style = v
+        }
+    }
+
+    Group(
+        title = if (classicStyle) "经典三页设置（当前生效）" else "经典三页设置（仅经典样式生效）",
+        colors = colors,
+    ) {
         SwitchRow(
             "右侧工具栏",
             "点右侧图标在控制中心、音乐卡片和七合一之间切换",
@@ -1344,8 +1365,8 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean, onOpenEd
     }
 
     Footer(
-        text = "「控制中心定制」是总开关：关闭后右侧工具栏、七合一磁贴与 iOS 互动都不生效，系统控制中心保持原样。"
-            + "音乐卡片定制单独生效；七合一编辑改完点「保存」后生效。",
+        text = "默认「仿 iOS 控制中心」：全屏仿 iOS 面板。经典三页设置（右侧工具栏、七合一磁贴、iOS 互动效果、音乐卡片定制、七合一编辑）仅经典三页样式生效，可先改好再切换。"
+            + "「控制中心定制」是总开关：关闭后恢复系统控制中心；切换样式后重新下拉控制中心生效。",
         color = colors.summary,
     )
 }

@@ -1,0 +1,10 @@
+Icons in this directory were rendered to white transparent PNGs (200px) from
+Apple SF Symbols SVG sources via https://github.com/brendanballon/sfsymbols-svg
+(master branch, symbols/<name>.svg). Symbols used:
+airplane, cellularbars, wifi, lock.rotation, bell.slash.fill, moon.fill,
+battery.25percent, flashlight.on.fill, timer, camera.fill, record.circle.fill,
+personalhotspot, rectangle.on.rectangle, gearshape.fill, play.fill, pause.fill,
+forward.fill, backward.fill, sun.max.fill, speaker.wave.2.fill, music.note.
+bluetooth.png and calculator.png are simple custom white vector drawings
+(no SF Symbols source available). SF Symbols are provided by Apple Inc. and
+are subject to Apple's SF Symbols license terms.
