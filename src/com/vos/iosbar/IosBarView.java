@@ -264,8 +264,9 @@ final class IosBarView extends View {
         timeX = Math.max(2f * u,
                 timeX + Conf.number("sb_time_shift", 0, -24, 24) * u);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setTypeface(tfBold);
-        paint.setTextSize(17f * u);
+        int clockWeight = Conf.number("sb_clock_weight", 0, 0, 900);
+        paint.setTypeface(clockWeight >= 100 ? Fonts.variable(getContext(), clockWeight) : tfBold);
+        paint.setTextSize(Conf.number("sb_clock_size", 17, 12, 24) * u);
         paint.setTextScaleX(1.046f);
         float tw = paint.measureText(state.time);
         float arrow = (state.locationActive && Conf.flag("sys_location", true))
@@ -695,6 +696,9 @@ final class IosBarView extends View {
         // 电量数字字重：0 = 跟时钟一致（SF Pro Bold）
         int bw = Conf.number("battery_weight", 0, 0, 900);
         style.batteryTf = bw >= 300 ? Fonts.variable(getContext(), bw) : null;
+        // 时钟字重：0 = 保持现有 SF Pro Bold；>=100 用 InterVariable 任意字重
+        int cw = Conf.number("sb_clock_weight", 0, 0, 900);
+        style.clockTf = cw >= 100 ? Fonts.variable(getContext(), cw) : null;
         style.sysIconMask = sysIconMask;
         style.rightOnly = !overlay && rightOnly;
         // Keyguard uses the collector's dual-SIM operator name joined by '|'.

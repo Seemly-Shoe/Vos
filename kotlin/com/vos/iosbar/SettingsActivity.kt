@@ -149,7 +149,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.29"
+private const val VERSION = "v4.30"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1974,10 +1974,22 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     var locArrow by remember { mutableStateOf(Remote.flag("sys_location", true)) }
     var sbWifiFirst by remember { mutableStateOf(Remote.flag("sb_wifi_first", false)) }
     var sbIslandHide by remember { mutableStateOf(Remote.flag("sb_island_hide_signal", false)) }
+    var sbIslandHideIcons by remember { mutableStateOf(Remote.flag("sb_island_hide_icons", false)) }
     var sbRightShift by remember { mutableFloatStateOf(Remote.number("sb_right_shift", 0, 0, 40).toFloat()) }
     var sbTimeShift by remember { mutableFloatStateOf(Remote.number("sb_time_shift", 0, -24, 24).toFloat()) }
     var sbCarrierShift by remember { mutableFloatStateOf(Remote.number("sb_carrier_shift", 0, -24, 24).toFloat()) }
     var sbCarrierSize by remember { mutableFloatStateOf(Remote.number("sb_carrier_size", 16, 10, 22).toFloat()) }
+    var sbClockSize by remember { mutableFloatStateOf(Remote.number("sb_clock_size", 17, 12, 24).toFloat()) }
+    var sbClockWeight by remember { mutableIntStateOf(Remote.number("sb_clock_weight", 0, 0, 900)) }
+    var sbClockWeightPos by remember {
+        mutableFloatStateOf(if (sbClockWeight in 100..900) sbClockWeight.toFloat() else 700f)
+    }
+    var sbScaleSignal by remember { mutableFloatStateOf(Remote.number("sb_scale_signal", 100, 70, 130).toFloat()) }
+    var sbScaleRat by remember { mutableFloatStateOf(Remote.number("sb_scale_rat", 100, 70, 130).toFloat()) }
+    var sbScaleWifi by remember { mutableFloatStateOf(Remote.number("sb_scale_wifi", 100, 70, 130).toFloat()) }
+    var sbScaleBattery by remember { mutableFloatStateOf(Remote.number("sb_scale_battery", 100, 70, 130).toFloat()) }
+    var sbGapSignalWifi by remember { mutableFloatStateOf(Remote.number("sb_gap_signal_wifi", 0, -3, 10).toFloat()) }
+    var sbGapWifiBattery by remember { mutableFloatStateOf(Remote.number("sb_gap_wifi_battery", 0, -3, 10).toFloat()) }
 
     Group(colors = colors) {
         SwitchRow("仿 iOS 状态栏", "左边时钟、右边信号与电量；关掉立即回到系统原样", enabled, ready) { v ->
@@ -2056,6 +2068,15 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             if (Remote.put("sb_island_hide_signal", if (v) "1" else "0")) sbIslandHide = v
         }
         Divider()
+        SwitchRow(
+            "岛展开时隐藏状态图标",
+            "原子岛展开时隐藏静音 / 振动 / 闹钟 / 耳机 / 旋转 / 勿扰 / VPN 等小图标；收起恢复",
+            sbIslandHideIcons,
+            ready && enabled,
+        ) { v ->
+            if (Remote.put("sb_island_hide_icons", if (v) "1" else "0")) sbIslandHideIcons = v
+        }
+        Divider()
         SliderBlock(
             title = "锁屏运营商位置",
             summary = "锁屏时 SIM 卡名称左右移动",
@@ -2080,6 +2101,122 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             onChange = { sbCarrierSize = it },
             onFinish = { Remote.put("sb_carrier_size", sbCarrierSize.roundToInt().toString()) },
             onReset = { sbCarrierSize = 16f; Remote.put("sb_carrier_size", "16") },
+        )
+    }
+
+    Group(title = "尺寸与字重", colors = colors) {
+        SliderBlock(
+            title = "时钟大小",
+            summary = "时钟字号 12–24 pt，默认 17",
+            valueText = "${sbClockSize.roundToInt()} pt",
+            pos = sbClockSize,
+            range = 12f..24f,
+            steps = 11,
+            enabled = ready && enabled,
+            onChange = { sbClockSize = it },
+            onFinish = { Remote.put("sb_clock_size", sbClockSize.roundToInt().toString()) },
+            onReset = { sbClockSize = 17f; Remote.put("sb_clock_size", "17") },
+        )
+        Divider()
+        SliderBlock(
+            title = "时钟字重",
+            summary = "100–900，0 = 默认粗体",
+            valueText = if (sbClockWeight == 0) "默认" else "${sbClockWeightPos.roundToInt()}",
+            pos = sbClockWeightPos,
+            range = 100f..900f,
+            steps = 79,
+            enabled = ready && enabled,
+            onChange = { sbClockWeightPos = it },
+            onFinish = {
+                val w = (sbClockWeightPos / 10f).roundToInt() * 10
+                if (Remote.put("sb_clock_weight", w.toString())) sbClockWeight = w
+            },
+            onReset = {
+                if (Remote.put("sb_clock_weight", "0")) {
+                    sbClockWeight = 0
+                    sbClockWeightPos = 700f
+                }
+            },
+        )
+        Divider()
+        SliderBlock(
+            title = "信号大小",
+            summary = "信号格 70–130%",
+            valueText = "${sbScaleSignal.roundToInt()}%",
+            pos = sbScaleSignal,
+            range = 70f..130f,
+            steps = 59,
+            enabled = ready && enabled,
+            onChange = { sbScaleSignal = it },
+            onFinish = { Remote.put("sb_scale_signal", sbScaleSignal.roundToInt().toString()) },
+            onReset = { sbScaleSignal = 100f; Remote.put("sb_scale_signal", "100") },
+        )
+        Divider()
+        SliderBlock(
+            title = "制式文字大小",
+            summary = "5G / 4G 文字 70–130%",
+            valueText = "${sbScaleRat.roundToInt()}%",
+            pos = sbScaleRat,
+            range = 70f..130f,
+            steps = 59,
+            enabled = ready && enabled,
+            onChange = { sbScaleRat = it },
+            onFinish = { Remote.put("sb_scale_rat", sbScaleRat.roundToInt().toString()) },
+            onReset = { sbScaleRat = 100f; Remote.put("sb_scale_rat", "100") },
+        )
+        Divider()
+        SliderBlock(
+            title = "WiFi 图标大小",
+            summary = "WiFi 图标 70–130%",
+            valueText = "${sbScaleWifi.roundToInt()}%",
+            pos = sbScaleWifi,
+            range = 70f..130f,
+            steps = 59,
+            enabled = ready && enabled,
+            onChange = { sbScaleWifi = it },
+            onFinish = { Remote.put("sb_scale_wifi", sbScaleWifi.roundToInt().toString()) },
+            onReset = { sbScaleWifi = 100f; Remote.put("sb_scale_wifi", "100") },
+        )
+        Divider()
+        SliderBlock(
+            title = "电池大小",
+            summary = "电池外壳与数字 70–130%",
+            valueText = "${sbScaleBattery.roundToInt()}%",
+            pos = sbScaleBattery,
+            range = 70f..130f,
+            steps = 59,
+            enabled = ready && enabled,
+            onChange = { sbScaleBattery = it },
+            onFinish = { Remote.put("sb_scale_battery", sbScaleBattery.roundToInt().toString()) },
+            onReset = { sbScaleBattery = 100f; Remote.put("sb_scale_battery", "100") },
+        )
+    }
+
+    Group(title = "间距", colors = colors) {
+        SliderBlock(
+            title = "信号与 WiFi 间距",
+            summary = "信号 / 制式组与 WiFi 之间的距离（默认 0）",
+            valueText = "${sbGapSignalWifi.roundToInt()} dp",
+            pos = sbGapSignalWifi,
+            range = -3f..10f,
+            steps = 12,
+            enabled = ready && enabled,
+            onChange = { sbGapSignalWifi = it },
+            onFinish = { Remote.put("sb_gap_signal_wifi", sbGapSignalWifi.roundToInt().toString()) },
+            onReset = { sbGapSignalWifi = 0f; Remote.put("sb_gap_signal_wifi", "0") },
+        )
+        Divider()
+        SliderBlock(
+            title = "WiFi 与电池间距",
+            summary = "WiFi 与电池之间的距离（默认 0）",
+            valueText = "${sbGapWifiBattery.roundToInt()} dp",
+            pos = sbGapWifiBattery,
+            range = -3f..10f,
+            steps = 12,
+            enabled = ready && enabled,
+            onChange = { sbGapWifiBattery = it },
+            onFinish = { Remote.put("sb_gap_wifi_battery", sbGapWifiBattery.roundToInt().toString()) },
+            onReset = { sbGapWifiBattery = 0f; Remote.put("sb_gap_wifi_battery", "0") },
         )
     }
 

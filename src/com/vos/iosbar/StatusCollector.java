@@ -1430,6 +1430,11 @@ public final class StatusCollector {
             // 不把 4G 误标成 5GA（真机是否上报 NR_ADVANCED 等字段见 reports 未确认项）。
             return d.getNetworkType() == TelephonyManager.NETWORK_TYPE_NR ? "5GA" : "5G";
         }
+        // LTE-CA / LTE-Advanced Pro 在系统上视作 4G+（NetLabel 已有 4G+ 映射键）。
+        if (o == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA
+                || o == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_ADVANCED_PRO) {
+            return "4G+";
+        }
         if (o == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA) return "5G";
         return mapType(d.getNetworkType());
     }

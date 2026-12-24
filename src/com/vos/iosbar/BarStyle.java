@@ -19,6 +19,7 @@ public final class BarStyle {
     public String carrier;               // lock screen carrier label
     public float timeAlpha = 1f;
     public android.graphics.Typeface batteryTf;   // 电量数字的字重，null = 跟时钟一致
+    public android.graphics.Typeface clockTf;     // 时钟字重，null = 现有 SF Pro Bold
     public String debug = "";         // fades out while the shade takes over
 
     public static BarStyle ofStatusBar(float heightPx, boolean netType,
