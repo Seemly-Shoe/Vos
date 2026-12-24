@@ -143,6 +143,11 @@ final class Remote {
         return prefs != null;
     }
 
+    /** 设置进程预览：当前远程偏好实例；未连接时为 null。 */
+    static SharedPreferences rawPrefs() {
+        return prefs;
+    }
+
     static String get(String key, String def) {
         SharedPreferences p = prefs;
         if (p == null) return def;

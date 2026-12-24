@@ -15,6 +15,8 @@ final class Conf {
     private static final String GROUP = "config";
 
     private static volatile SharedPreferences prefs;
+    /** 设置进程预览用：prefs 为空时借用设置端偏好；SystemUI 进程 prefs 非空，行为不变。 */
+    private static volatile SharedPreferences local;
     private static SharedPreferences.OnSharedPreferenceChangeListener keep;
     private static final List<Consumer<String>> SUBS = new CopyOnWriteArrayList<>();
 
@@ -61,12 +63,22 @@ final class Conf {
         SUBS.add(c);
     }
 
+    /** 设置进程内让预览读取 Remote 的偏好；不参与 SystemUI 的 prefs 初始化。 */
+    static void useLocal(SharedPreferences p) {
+        local = p;
+    }
+
+    private static SharedPreferences active() {
+        SharedPreferences p = prefs;
+        return p != null ? p : local;
+    }
+
     static SharedPreferences raw() {
-        return prefs;
+        return active();
     }
 
     static String get(String key, String def) {
-        SharedPreferences p = prefs;
+        SharedPreferences p = active();
         if (p == null) return def;
         try {
             String v = p.getString(key, null);

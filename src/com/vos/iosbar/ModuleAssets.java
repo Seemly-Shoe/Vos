@@ -1,5 +1,6 @@
 package com.vos.iosbar;
 
+import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.res.AssetManager;
 import android.util.Log;
@@ -44,6 +45,14 @@ final class ModuleAssets {
         } catch (Throwable t) {
             Log.w(TAG, "module AssetManager unavailable", t);
         }
+    }
+
+    /** 设置进程等未经过 ModuleEntry 的场景：已有资源不覆盖，否则用自身 APK 初始化（AssetManager 失败时 ZipFile 兜底）。 */
+    static synchronized void ensure(Context c) {
+        if (assets != null || zip != null || c == null) return;
+        Context app = c.getApplicationContext();
+        ApplicationInfo info = app != null ? app.getApplicationInfo() : c.getApplicationInfo();
+        init(info);
     }
 
     static InputStream open(String path) {

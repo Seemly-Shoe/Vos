@@ -162,7 +162,7 @@ final class IosCC {
             f.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
             f.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
             f.addAction(Intent.ACTION_CONFIGURATION_CHANGED);
-            c.registerReceiver(recv, f, Context.RECEIVER_EXPORTED);
+            c.registerReceiver(recv, f, Context.RECEIVER_NOT_EXPORTED);
             receiver = recv;
         } catch (Throwable t) {
             logRate("recv", "register recv err " + t);

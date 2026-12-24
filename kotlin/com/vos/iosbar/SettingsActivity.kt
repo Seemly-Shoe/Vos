@@ -149,7 +149,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.30"
+private const val VERSION = "v4.31"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1990,6 +1990,95 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     var sbScaleBattery by remember { mutableFloatStateOf(Remote.number("sb_scale_battery", 100, 70, 130).toFloat()) }
     var sbGapSignalWifi by remember { mutableFloatStateOf(Remote.number("sb_gap_signal_wifi", 0, -3, 10).toFloat()) }
     var sbGapWifiBattery by remember { mutableFloatStateOf(Remote.number("sb_gap_wifi_battery", 0, -3, 10).toFloat()) }
+    // 预览：演示状态不跟真实系统；点卡片在 5G / WiFi 间切换演示（现有绘制在连 WiFi 时隐藏 5G 网标）。
+    var previewWifi by remember { mutableStateOf(false) }
+    var previewRev by remember { mutableIntStateOf(0) }
+    // 在组合期读一次 previewRev：滑杆松手写盘后即使 AndroidView 的 update 没被单独观察，
+    // 也会带动整个 StatusDetail 重组并重跑 update。
+    val previewStamp = previewRev
+    val previewState = remember {
+        StatusState().apply {
+            time = "9:41"
+            date = "12月25日 周四"
+            this.netType = "5G"
+            battery = 72
+            charging = false
+            ringer = 2
+            wifiLevel = 3
+            wifiRssi = -55
+            hasSim = true
+            mobileData = true
+            simCount = 2
+            signal = intArrayOf(4, 3)
+            simInService = booleanArrayOf(true, true)
+            simType = arrayOf("5G", "5G")
+            simCarrier = arrayOf("中国移动", "中国联通")
+            dataSim = 0
+            locationActive = true
+        }
+    }
+    val putPreview: (String, String) -> Unit = { key, value ->
+        if (Remote.put(key, value)) previewRev++
+    }
+
+    LaunchedEffect(Unit) {
+        var lastPrefs: Any? = null
+        while (true) {
+            val p = Remote.rawPrefs()
+            Conf.useLocal(p)
+            // Remote 实例刷新/重连后让预览拿新偏好重绘一次。
+            if (p !== lastPrefs) {
+                lastPrefs = p
+                previewRev++
+            }
+            delay(1000)
+        }
+    }
+
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(160.dp)
+            .clip(RoundedCornerShape(24.dp)),
+        factory = { ctx -> PreviewView(ctx) },
+        update = { v ->
+            Conf.useLocal(Remote.rawPrefs())
+            previewState.wifi = previewWifi
+            v.contentDescription = "状态栏预览，点按切换 5G / WiFi"
+            v.setOnClickListener { previewWifi = !previewWifi }
+            val style = BarStyle.ofPreview(
+                v.resources.displayMetrics.density,
+                Conf.flag("nettype", true),
+                false,
+            )
+            // 读取所有影响预览的状态，任一变化都会重跑 update 并重绘；数值由 BarRenderer
+            // 从 Conf（Remote 偏好）读取，滑杆松手写盘后靠 previewRev 触发一次。
+            @Suppress("UNUSED_VARIABLE")
+            val previewInputs = listOf(
+                ready, enabled, noShadow, clockSec, netType, battWeight, battPos,
+                mute, headset, vpn, alarm, rotation, dnd, fastChargeIcon, locArrow,
+                sbWifiFirst, sbIslandHide, sbIslandHideIcons,
+                sbRightShift, sbTimeShift, sbCarrierShift, sbCarrierSize,
+                sbClockSize, sbClockWeight, sbClockWeightPos,
+                sbScaleSignal, sbScaleRat, sbScaleWifi, sbScaleBattery,
+                sbGapSignalWifi, sbGapWifiBattery, previewStamp, previewWifi,
+            )
+            v.setState(previewState)
+            v.setStyle(style)
+            v.invalidate()
+        },
+    )
+    Text(
+        text = if (previewWifi) "预览仅示意 · 点按切换 WiFi / 5G（当前 WiFi）" else "预览仅示意 · 点按切换 WiFi / 5G（当前 5G）",
+        kind = CouiTextKind.ItemSummary,
+        color = colors.summary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 8.dp, bottom = 2.dp),
+    )
 
     Group(colors = colors) {
         SwitchRow("仿 iOS 状态栏", "左边时钟、右边信号与电量；关掉立即回到系统原样", enabled, ready) { v ->
@@ -2018,12 +2107,16 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             onChange = { battPos = it },
             onFinish = {
                 val w = (battPos / 10f).roundToInt() * 10
-                if (Remote.put("battery_weight", w.toString())) battWeight = w
+                if (Remote.put("battery_weight", w.toString())) {
+                    battWeight = w
+                    previewRev++
+                }
             },
             onReset = {
                 if (Remote.put("battery_weight", "0")) {
                     battWeight = 0
                     battPos = 700f
+                    previewRev++
                 }
             },
         )
@@ -2043,8 +2136,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 47,
             enabled = ready && enabled,
             onChange = { sbTimeShift = it },
-            onFinish = { Remote.put("sb_time_shift", sbTimeShift.roundToInt().toString()) },
-            onReset = { sbTimeShift = 0f; Remote.put("sb_time_shift", "0") },
+            onFinish = { putPreview("sb_time_shift", sbTimeShift.roundToInt().toString()) },
+            onReset = { sbTimeShift = 0f; putPreview("sb_time_shift", "0") },
         )
         Divider()
         SliderBlock(
@@ -2056,8 +2149,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 39,
             enabled = ready && enabled,
             onChange = { sbRightShift = it },
-            onFinish = { Remote.put("sb_right_shift", sbRightShift.roundToInt().toString()) },
-            onReset = { sbRightShift = 0f; Remote.put("sb_right_shift", "0") },
+            onFinish = { putPreview("sb_right_shift", sbRightShift.roundToInt().toString()) },
+            onReset = { sbRightShift = 0f; putPreview("sb_right_shift", "0") },
         )
         Divider()
         SwitchRow("WiFi 排在信号前", "打开后 WiFi 在信号左边；关闭时保持信号在前", sbWifiFirst, ready && enabled) { v ->
@@ -2086,8 +2179,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 47,
             enabled = ready && enabled,
             onChange = { sbCarrierShift = it },
-            onFinish = { Remote.put("sb_carrier_shift", sbCarrierShift.roundToInt().toString()) },
-            onReset = { sbCarrierShift = 0f; Remote.put("sb_carrier_shift", "0") },
+            onFinish = { putPreview("sb_carrier_shift", sbCarrierShift.roundToInt().toString()) },
+            onReset = { sbCarrierShift = 0f; putPreview("sb_carrier_shift", "0") },
         )
         Divider()
         SliderBlock(
@@ -2099,8 +2192,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 11,
             enabled = ready && enabled,
             onChange = { sbCarrierSize = it },
-            onFinish = { Remote.put("sb_carrier_size", sbCarrierSize.roundToInt().toString()) },
-            onReset = { sbCarrierSize = 16f; Remote.put("sb_carrier_size", "16") },
+            onFinish = { putPreview("sb_carrier_size", sbCarrierSize.roundToInt().toString()) },
+            onReset = { sbCarrierSize = 16f; putPreview("sb_carrier_size", "16") },
         )
     }
 
@@ -2114,8 +2207,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 11,
             enabled = ready && enabled,
             onChange = { sbClockSize = it },
-            onFinish = { Remote.put("sb_clock_size", sbClockSize.roundToInt().toString()) },
-            onReset = { sbClockSize = 17f; Remote.put("sb_clock_size", "17") },
+            onFinish = { putPreview("sb_clock_size", sbClockSize.roundToInt().toString()) },
+            onReset = { sbClockSize = 17f; putPreview("sb_clock_size", "17") },
         )
         Divider()
         SliderBlock(
@@ -2129,12 +2222,16 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             onChange = { sbClockWeightPos = it },
             onFinish = {
                 val w = (sbClockWeightPos / 10f).roundToInt() * 10
-                if (Remote.put("sb_clock_weight", w.toString())) sbClockWeight = w
+                if (Remote.put("sb_clock_weight", w.toString())) {
+                    sbClockWeight = w
+                    previewRev++
+                }
             },
             onReset = {
                 if (Remote.put("sb_clock_weight", "0")) {
                     sbClockWeight = 0
                     sbClockWeightPos = 700f
+                    previewRev++
                 }
             },
         )
@@ -2148,8 +2245,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 59,
             enabled = ready && enabled,
             onChange = { sbScaleSignal = it },
-            onFinish = { Remote.put("sb_scale_signal", sbScaleSignal.roundToInt().toString()) },
-            onReset = { sbScaleSignal = 100f; Remote.put("sb_scale_signal", "100") },
+            onFinish = { putPreview("sb_scale_signal", sbScaleSignal.roundToInt().toString()) },
+            onReset = { sbScaleSignal = 100f; putPreview("sb_scale_signal", "100") },
         )
         Divider()
         SliderBlock(
@@ -2161,8 +2258,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 59,
             enabled = ready && enabled,
             onChange = { sbScaleRat = it },
-            onFinish = { Remote.put("sb_scale_rat", sbScaleRat.roundToInt().toString()) },
-            onReset = { sbScaleRat = 100f; Remote.put("sb_scale_rat", "100") },
+            onFinish = { putPreview("sb_scale_rat", sbScaleRat.roundToInt().toString()) },
+            onReset = { sbScaleRat = 100f; putPreview("sb_scale_rat", "100") },
         )
         Divider()
         SliderBlock(
@@ -2174,8 +2271,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 59,
             enabled = ready && enabled,
             onChange = { sbScaleWifi = it },
-            onFinish = { Remote.put("sb_scale_wifi", sbScaleWifi.roundToInt().toString()) },
-            onReset = { sbScaleWifi = 100f; Remote.put("sb_scale_wifi", "100") },
+            onFinish = { putPreview("sb_scale_wifi", sbScaleWifi.roundToInt().toString()) },
+            onReset = { sbScaleWifi = 100f; putPreview("sb_scale_wifi", "100") },
         )
         Divider()
         SliderBlock(
@@ -2187,8 +2284,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 59,
             enabled = ready && enabled,
             onChange = { sbScaleBattery = it },
-            onFinish = { Remote.put("sb_scale_battery", sbScaleBattery.roundToInt().toString()) },
-            onReset = { sbScaleBattery = 100f; Remote.put("sb_scale_battery", "100") },
+            onFinish = { putPreview("sb_scale_battery", sbScaleBattery.roundToInt().toString()) },
+            onReset = { sbScaleBattery = 100f; putPreview("sb_scale_battery", "100") },
         )
     }
 
@@ -2202,8 +2299,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 12,
             enabled = ready && enabled,
             onChange = { sbGapSignalWifi = it },
-            onFinish = { Remote.put("sb_gap_signal_wifi", sbGapSignalWifi.roundToInt().toString()) },
-            onReset = { sbGapSignalWifi = 0f; Remote.put("sb_gap_signal_wifi", "0") },
+            onFinish = { putPreview("sb_gap_signal_wifi", sbGapSignalWifi.roundToInt().toString()) },
+            onReset = { sbGapSignalWifi = 0f; putPreview("sb_gap_signal_wifi", "0") },
         )
         Divider()
         SliderBlock(
@@ -2215,12 +2312,17 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
             steps = 12,
             enabled = ready && enabled,
             onChange = { sbGapWifiBattery = it },
-            onFinish = { Remote.put("sb_gap_wifi_battery", sbGapWifiBattery.roundToInt().toString()) },
-            onReset = { sbGapWifiBattery = 0f; Remote.put("sb_gap_wifi_battery", "0") },
+            onFinish = { putPreview("sb_gap_wifi_battery", sbGapWifiBattery.roundToInt().toString()) },
+            onReset = { sbGapWifiBattery = 0f; putPreview("sb_gap_wifi_battery", "0") },
         )
     }
 
-    NetLabelGroup(colors = colors, ready = ready, enabled = ready && enabled && netType)
+    NetLabelGroup(
+        colors = colors,
+        ready = ready,
+        enabled = ready && enabled && netType,
+        onChanged = { previewRev++ },
+    )
 
     Group(title = "额外图标", colors = colors) {
         SwitchRow("定位箭头", "有应用正在使用定位时显示在时间右侧", locArrow, ready && enabled) { v ->
@@ -2282,7 +2384,12 @@ private fun cleanNetLabelInput(raw: String): String {
 private fun cleanNetLabel(raw: String): String = cleanNetLabelInput(raw).trim().take(12)
 
 @Composable
-private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boolean) {
+private fun NetLabelGroup(
+    colors: CouiPageColors,
+    ready: Boolean,
+    enabled: Boolean,
+    onChanged: () -> Unit = {},
+) {
     var values by remember(ready) {
         mutableStateOf(NET_LABEL_SPECS.associate { it.id to Remote.get("net_label_${it.id}", "") })
     }
@@ -2315,6 +2422,7 @@ private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boole
                     onReset = {
                         if (Remote.put("net_label_${spec.id}", "")) {
                             values = values + (spec.id to "")
+                            onChanged()
                         }
                         editingId = ""
                     },
@@ -2323,6 +2431,7 @@ private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boole
                         val v = cleanNetLabel(draft)
                         if (Remote.put("net_label_${spec.id}", v)) {
                             values = values + (spec.id to v)
+                            onChanged()
                         }
                         editingId = ""
                     },
@@ -2342,6 +2451,7 @@ private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boole
                 if (ok) {
                     values = NET_LABEL_SPECS.associate { it.id to "" }
                     editingId = ""
+                    onChanged()
                 }
             },
         )
