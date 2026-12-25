@@ -195,6 +195,14 @@ public final class CcRef {
         //    不再在每次触摸 dispatch 时扫描（原触摸驱动容易在复杂手势下反复重入）。
         hookContainerAttached(module, hostCl, sb);
         hookStatusIconLayout(module, hostCl, sb);
+        // 5) v4.36：原生 SuperQS 磁贴玻璃卡片（只在 plugin 进程；基类 os7.VivoBaseQSTileViewImpl 在 plugin CL）。
+        if (PKG_PLUGIN.equals(pkg)) {
+            try {
+                sb.append(" glass=").append(CcNativeGlass.install(module, hostCl));
+            } catch (Throwable t) {
+                sb.append(" glass=!").append(shortEx(t));
+            }
+        }
 
         log(sb.toString());
     }

@@ -22,8 +22,9 @@ final class StatusAssets {
     static final String DND = "dnd";
     static final String VPN = "vpn";
     static final String BT = "bt";
+    static final String HOTSPOT = "hotspot";
 
-    private static final LruCache<String, Bitmap> CACHE = new LruCache<>(8);
+    private static final LruCache<String, Bitmap> CACHE = new LruCache<>(16);
 
     private StatusAssets() {}
 

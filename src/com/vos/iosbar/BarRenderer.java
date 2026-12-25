@@ -299,7 +299,10 @@ public final class BarRenderer {
             float ww = st.wifi ? wh * WifiAssets.aspect(st.wifiLevel, s.darkIcons) : 0f;
             // iOS order, right to left: battery, Wi-Fi, 5G, signal. 5G sits
             // to the right of the bars and uses the bold face like the system.
-            String label = (s.netType && st.mobileData && !st.wifi)
+            // v4.35 sb_rat_on_wifi：WiFi 下仍显示 5G/4G/5GA 制式标（默认 false，完全保持旧行为）；
+            // 打开后沿用下面 label!=null 的 11u+宽度预留/避让布局，不会与 WiFi 图标重叠。
+            String label = (s.netType && st.mobileData
+                    && (!st.wifi || Conf.flag("sb_rat_on_wifi", false)))
                     ? NetLabel.display(st.netType) : "";
             if (label.isEmpty()) label = null;
             boolean hasSignal = st.simCount > 0 && st.mobileData;
@@ -455,6 +458,11 @@ public final class BarRenderer {
         float size = 14.4f * u;
         float gap = 5.5f * u;
         right -= 5.5f * u;
+        // v4.35 热点链环图标（默认开；spot 不常开，开启时直接可见）；随 fg 着色、走 avoid/间距；
+        // 由 drawStatusIcons 统一绘制，所以 sb_island_hide_icons 岛展开时也会一起隐藏。
+        if (st.hotspot && Conf.flag("sb_hotspot_icon", true)) {
+            right = statusIcon(c, StatusAssets.HOTSPOT, right, size, gap, cy, fg, avoid);
+        }
         if ((mask & 16) != 0 && st.dnd) {
             right = statusIcon(c, StatusAssets.DND, right, size, gap, cy, fg, avoid);
         }

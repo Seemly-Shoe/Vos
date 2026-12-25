@@ -35,8 +35,10 @@ import android.telephony.TelephonyManager;
 import android.util.Log;
 import android.view.View;
 
+import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -65,6 +67,17 @@ public final class StatusCollector {
     /** v4.25：本次蓝牙耳机连接期间最后一次合法电量 / 设备签名（断开或换设备清零）。 */
     private String lastBtSig = "";
     private int lastBtLevel = -1;
+
+    // v4.35 热点探测（每次 readSystemIcons/refresh 更新，约 1s 一次；失败只记一次日志）
+    private static final java.util.HashMap<String, java.lang.reflect.Method> HS_METHODS =
+            new java.util.HashMap<>();
+    private static final String[] HS_PROPS = {
+            "persist.sys.hotspot.enabled", "sys.vivo.hotspot.state",
+            "wifi.ap.enabled", "persist.vendor.softap.enabled",
+            "vendor.softap.enabled", "softap.enabled",
+            "persist.vendor.hotspot.enabled", "persist.sys.softap.enabled"
+    };
+    private boolean hsErrLogged;
 
     public StatusCollector(Context c, StatusState st, Runnable onChange) {
         this.c = c.getApplicationContext();
@@ -189,6 +202,7 @@ public final class StatusCollector {
     public void stop() {
         if (!started) return;
         started = false;
+        st.hotspot = false;
         if (receiver != null) {
             try { c.unregisterReceiver(receiver); } catch (Throwable ignored) {}
             receiver = null;
@@ -384,6 +398,270 @@ public final class StatusCollector {
             st.vpn = vpn;
         } catch (Throwable ignored) {
         }
+        try {
+            st.hotspot = readHotspot();
+        } catch (Throwable t) {
+            st.hotspot = false;
+            noteHotspotErr("read", t);
+        }
+    }
+
+    // ------------------------------------------------------------------ v4.35 hotspot probe
+
+    private void noteHotspotErr(String src, Throwable t) {
+        if (hsErrLogged) return;
+        hsErrLogged = true;
+        try {
+            String msg = "hotspot probe err " + src + " " + shortEx(t);
+            Log.i(TAG, msg);
+            IslandGlass.always(msg);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private java.lang.reflect.Method hsMethod(Class<?> cls, String name, Class<?>... args) {
+        StringBuilder kb = new StringBuilder(cls.getName()).append('#').append(name).append('(');
+        if (args != null) for (Class<?> a : args) kb.append(a == null ? "?" : a.getName()).append(',');
+        kb.append(')');
+        String key = kb.toString();
+        synchronized (HS_METHODS) {
+            if (HS_METHODS.containsKey(key)) return HS_METHODS.get(key);
+            java.lang.reflect.Method m = null;
+            try {
+                m = cls.getDeclaredMethod(name, args);
+                m.setAccessible(true);
+            } catch (Throwable t) {
+                m = null;
+                noteHotspotErr("method " + key, t);
+            }
+            HS_METHODS.put(key, m);
+            return m;
+        }
+    }
+
+    private static boolean propTrue(String v) {
+        if (v == null) return false;
+        String s = v.trim().toLowerCase(Locale.US);
+        return "1".equals(s) || "true".equals(s) || "on".equals(s)
+                || "enabled".equals(s) || "yes".equals(s);
+    }
+
+    /** 多级 fallback：SystemProperties → WifiManager 隐藏 API → ConnectivityManager tether → Settings.Global → AP 网卡。 */
+    private boolean readHotspot() {
+        try {
+            if (hotspotPropOn()) return true;
+        } catch (Throwable t) {
+            noteHotspotErr("prop", t);
+        }
+        try {
+            if (hotspotWifiApOn()) return true;
+        } catch (Throwable t) {
+            noteHotspotErr("wifiAp", t);
+        }
+        try {
+            if (hotspotTethered()) return true;
+        } catch (Throwable t) {
+            noteHotspotErr("tether", t);
+        }
+        try {
+            if (hotspotSettingsOn()) return true;
+        } catch (Throwable t) {
+            noteHotspotErr("settings", t);
+        }
+        try {
+            if (hotspotSoftApIface()) return true;
+        } catch (Throwable t) {
+            noteHotspotErr("iface", t);
+        }
+        return false;
+    }
+
+    private boolean hotspotPropOn() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method m = hsMethod(sp, "get", String.class);
+            boolean oneArg = m != null;
+            if (m == null) m = hsMethod(sp, "get", String.class, String.class);
+            if (m == null) return false;
+            for (String k : HS_PROPS) {
+                try {
+                    Object v = oneArg ? m.invoke(null, k) : m.invoke(null, k, "");
+                    if (v instanceof String && propTrue((String) v)) return true;
+                } catch (Throwable t) {
+                    noteHotspotErr("prop " + k, t);
+                }
+            }
+        } catch (Throwable t) {
+            noteHotspotErr("SystemProperties", t);
+        }
+        return false;
+    }
+
+    private boolean hotspotWifiApOn() {
+        WifiManager wm = null;
+        try {
+            wm = c.getSystemService(WifiManager.class);
+        } catch (Throwable t) {
+            noteHotspotErr("WifiManager", t);
+        }
+        if (wm == null) return false;
+        java.lang.reflect.Method m = hsMethod(WifiManager.class, "isWifiApEnabled");
+        if (m != null) {
+            try {
+                Object v = m.invoke(wm);
+                if (Boolean.TRUE.equals(v)) return true;
+            } catch (Throwable t) {
+                noteHotspotErr("isWifiApEnabled", t);
+            }
+        }
+        m = hsMethod(WifiManager.class, "getWifiApState");
+        if (m != null) {
+            try {
+                Object v = m.invoke(wm);
+                // WIFI_AP_STATE_ENABLED = 13
+                if (v instanceof Integer && ((Integer) v) == 13) return true;
+            } catch (Throwable t) {
+                noteHotspotErr("getWifiApState", t);
+            }
+        }
+        return false;
+    }
+
+    private boolean hotspotTethered() {
+        ConnectivityManager cm = null;
+        try {
+            cm = c.getSystemService(ConnectivityManager.class);
+        } catch (Throwable t) {
+            noteHotspotErr("ConnectivityManager", t);
+        }
+        if (cm == null) return false;
+        java.lang.reflect.Method m = hsMethod(ConnectivityManager.class, "getTetheredIfaces");
+        if (m != null) {
+            try {
+                if (hsTetherResult(m.invoke(cm))) return true;
+            } catch (Throwable t) {
+                noteHotspotErr("getTetheredIfaces", t);
+            }
+        }
+        m = hsMethod(ConnectivityManager.class, "getTetheredIfacePairs");
+        if (m != null) {
+            try {
+                if (hsTetherResult(m.invoke(cm))) return true;
+            } catch (Throwable t) {
+                noteHotspotErr("getTetheredIfacePairs", t);
+            }
+        }
+        return false;
+    }
+
+    /** 只认 WiFi 热点形态的 tether 接口（ap/softap/swlan/wlan）；USB、蓝牙 tether 不算热点。 */
+    private static boolean hsTetherResult(Object r) {
+        if (r == null) return false;
+        if (r instanceof String) return wifiLikeIface((String) r);
+        if (r instanceof String[]) {
+            for (String s : (String[]) r) {
+                if (wifiLikeIface(s)) return true;
+            }
+            return false;
+        }
+        if (r instanceof Iterable<?>) {
+            for (Object o : (Iterable<?>) r) {
+                if (hsTetherItem(o)) return true;
+            }
+            return false;
+        }
+        if (r instanceof Object[]) {
+            for (Object o : (Object[]) r) {
+                if (hsTetherItem(o)) return true;
+            }
+            return false;
+        }
+        return hsTetherItem(r);
+    }
+
+    private static boolean hsTetherItem(Object o) {
+        if (o == null) return false;
+        if (o instanceof String) return wifiLikeIface((String) o);
+        // android.util.Pair：先取 first/second，失败再退回 toString
+        try {
+            java.lang.reflect.Field f1 = null, f2 = null;
+            try {
+                f1 = o.getClass().getField("first");
+            } catch (Throwable ignored) {
+                try { f1 = o.getClass().getDeclaredField("first"); f1.setAccessible(true); } catch (Throwable ignored2) {}
+            }
+            try {
+                f2 = o.getClass().getField("second");
+            } catch (Throwable ignored) {
+                try { f2 = o.getClass().getDeclaredField("second"); f2.setAccessible(true); } catch (Throwable ignored2) {}
+            }
+            if (f1 != null) {
+                try {
+                    Object a = f1.get(o);
+                    if (a != null && wifiLikeIface(String.valueOf(a))) return true;
+                } catch (Throwable ignored) {}
+            }
+            if (f2 != null) {
+                try {
+                    Object b = f2.get(o);
+                    if (b != null && wifiLikeIface(String.valueOf(b))) return true;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {
+        }
+        return wifiLikeIface(String.valueOf(o));
+    }
+
+    private static boolean wifiLikeIface(String s) {
+        if (s == null) return false;
+        String t = s.trim().toLowerCase(Locale.US);
+        if (t.isEmpty()) return false;
+        // Pair.toString() 形如 "(wlan0, ...)"：按非字母数字拆分逐段判断
+        for (String part : t.split("[^a-z0-9]+")) {
+            if (part.isEmpty()) continue;
+            if (part.startsWith("ap") || part.contains("softap")
+                    || part.contains("swlan") || part.contains("wlan")) return true;
+        }
+        return false;
+    }
+
+    private boolean hotspotSettingsOn() {
+        try {
+            if (Settings.Global.getInt(c.getContentResolver(), "wifi_ap_state", -1) == 13) return true;
+        } catch (Throwable t) {
+            noteHotspotErr("global wifi_ap_state", t);
+        }
+        try {
+            if (Settings.Global.getInt(c.getContentResolver(), "hotspot_on", -1) == 1) return true;
+        } catch (Throwable t) {
+            noteHotspotErr("global hotspot_on", t);
+        }
+        return false;
+    }
+
+    private boolean hotspotSoftApIface() {
+        Enumeration<NetworkInterface> en;
+        try {
+            en = NetworkInterface.getNetworkInterfaces();
+        } catch (Throwable t) {
+            noteHotspotErr("iface", t);
+            return false;
+        }
+        while (en != null && en.hasMoreElements()) {
+            NetworkInterface ni = en.nextElement();
+            if (ni == null) continue;
+            try {
+                if (ni.isLoopback() || !ni.isUp()) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            String n = ni.getName();
+            if (n == null) continue;
+            String l = n.toLowerCase(Locale.US);
+            // 仅 ap*/softap*（热点专用接口）；不把普通 wlan0/swlan0 客户端/双 Wi-Fi 当热点（避免默认误显）。
+            if (l.startsWith("ap") || l.startsWith("softap") || l.contains("softap")) return true;
+        }
+        return false;
     }
 
     private void readBattery(Intent i) {

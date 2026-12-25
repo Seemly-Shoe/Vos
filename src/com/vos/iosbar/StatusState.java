@@ -19,6 +19,7 @@ public final class StatusState {
     public boolean dnd = false;
     public boolean vpn = false;
     public boolean wifi = false;
+    public boolean hotspot = false;        // v4.35 个人热点开启（WifiManager/tether/属性多级探测）
     public boolean locationActive = false; // 有应用正在使用定位时显示 iOS 定位箭头
     public int wifiLevel = 3;            // 1..3，按真实 RSSI 映射
     public int wifiRssi = -100;
@@ -42,6 +43,7 @@ public final class StatusState {
         fastCharge = o.fastCharge;
         powerSave = o.powerSave;
         wifi = o.wifi;
+        hotspot = o.hotspot;
         locationActive = o.locationActive;
         wifiLevel = o.wifiLevel;
         wifiRssi = o.wifiRssi;

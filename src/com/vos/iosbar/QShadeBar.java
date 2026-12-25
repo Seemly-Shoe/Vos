@@ -1,17 +1,20 @@
 package com.vos.iosbar;
 
 import android.content.Context;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
@@ -46,6 +49,8 @@ import io.github.libxposed.api.XposedModule;
  *   <li>最顶部 (0,0) 不再叠任何 overlay（恢复 v4.22 顶部行为）；
  *   <li>显示条件不变：enabled + qs_custom_v2（provider，1.5s 缓存，默认 true）+ QS 展开 + 非熄屏；
  *   <li>overlay 共享主状态栏的 StatusState/StatusCollector；tint 固定白（fg=0xFFFFFFFF, dark=false）。
+ *   <li>v4.35（用户选 B）起不再显示自绘 IosControlCenterView：回到真实 vivo 控制中心，本 overlay 只替换
+ *       QS 行位置的状态栏；真实 CC 展开期间尝试给窗口设 preferredRefreshRate=120，收起恢复。
  * </ul>
  */
 final class QShadeBar {
@@ -110,6 +115,13 @@ final class QShadeBar {
     private IosControlCenterView ccView;
     private boolean ccShown;
     private boolean iosModeOn;
+    // v4.35 控制中心展开 120Hz：只改系统窗口 LP.preferredRefreshRate；不支持/失败则放弃并只记一次日志
+    private boolean hzApplied;
+    private boolean hzSkip;
+    private boolean hzFailLogged;
+    private float hzOrigRate;
+    private View hzTarget;
+    private WindowManager.LayoutParams hzLp;
 
     // ---- vivo 控制中心状态栏行 ----
     private static final class RowInfo {
@@ -244,6 +256,7 @@ final class QShadeBar {
     private void onHost(ViewGroup v) {
         View old = hostRef.get();
         if (old != null && old != v) {
+            restoreHighRefresh();
             hideIos();
             restoreHidden();
             removePreDraw();
@@ -370,9 +383,10 @@ final class QShadeBar {
             // qs_custom_v2=false 时系统默认控制中心仍显示我们的状态栏（行位置 overlay），但不启用全屏仿 iOS 面板。
             customOn = true;
         }
-        // v4.34 统一：仿 iOS 玻璃控制中心只由总开关 + qs_custom_v2 决定，忽略 cc_style / 经典三页；
-        // qs_custom_v2=false 仍走下方“行位置 overlay + 隐藏原生行”的旧分支（系统默认控制中心显示 iOS 状态栏）。
-        boolean iosMode = customOn && qs;
+        // v4.35 紧急回退（用户选 B）：不再使用自绘全屏 IosControlCenterView，回到真实 vivo 原生控制中心；
+        // 这里恒 false，强制始终走“QS 行位置 overlay + 隐藏原生行”分支（qs_custom_v2=true/false 都走行 overlay；
+        // enabled=false 仍恢复原生）。IosControlCenterView 保留但不再 attach/show。
+        boolean iosMode = false;
         iosModeOn = iosMode;
         if (!iosMode) hideIos();
         if (customOn) {
@@ -434,16 +448,7 @@ final class QShadeBar {
             }
         }
 
-        if (customOn && iosMode) {
-            // v4.34 统一仿 iOS 26：ios 模式不 attach/显示 IosBarView 顶部 overlay（状态栏由
-            // IosControlCenterView 自绘）；若旧分支曾显示过 overlay，这里强制 GONE。
-            if (overlay != null && overlay.getVisibility() != View.GONE) {
-                overlay.setVisibility(View.GONE);
-            }
-            if (visible && host instanceof ViewGroup) {
-                showIos((ViewGroup) host);
-            }
-        } else if (customOn && visible) {
+        if (customOn && visible) {
             if (overlay == null) createOverlay(host.getContext());
             IosBarView b = overlay;
             if (b == null) {
@@ -488,9 +493,18 @@ final class QShadeBar {
                 if (overlay != null && overlay.getVisibility() != View.GONE) {
                     overlay.setVisibility(View.GONE);
                 }
-                if (iosMode) hideIos();
                 enforceHidden();
             }
+        }
+
+        // v4.35 120Hz：真实原生 CC 展开/显示期间给窗口设 preferredRefreshRate=120，收起/熄屏/关闭/宿主丢失时恢复原值。
+        // 放在行 overlay 逻辑之后，与 overlay 是否命中行解耦（只要 CC 实际展开就尝试）；失败只记一次并放弃，不崩。
+        boolean wantHz = enabled && customOn && expanded
+                && host != null && !IosStatusBar.screenOffConfirmed();
+        if (wantHz) {
+            enableHighRefresh(host);
+        } else {
+            restoreHighRefresh();
         }
 
         // 日志（精简）：overlay 可见性变化 / 可见时 5s / 展开但还在找行 3s
@@ -582,15 +596,215 @@ final class QShadeBar {
 
     private void hideIos() {
         IosControlCenterView v = ccView;
-        if (v == null) return;
+        if (v != null) {
+            try {
+                if (v.getVisibility() != View.GONE) v.setVisibility(View.GONE);
+                if (ccShown) {
+                    ccShown = false;
+                    v.onHidden();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "shadebar ios hide failed", t);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ v4.35 控制中心 120Hz
+
+    private void logHz(String msg) {
         try {
-            if (v.getVisibility() != View.GONE) v.setVisibility(View.GONE);
-            if (ccShown) {
-                ccShown = false;
-                v.onHidden();
+            IslandGlass.always(msg);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Log.i(TAG, msg);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 记录一次失败并放弃后续 120Hz 尝试；LP 字段回滚，避免把窗口留在改了一半的状态。 */
+    private void failHz(String why) {
+        hzSkip = true;
+        hzApplied = false;
+        try {
+            if (hzLp != null) hzLp.preferredRefreshRate = hzOrigRate;
+        } catch (Throwable ignored) {
+        }
+        if (!hzFailLogged) {
+            hzFailLogged = true;
+            logHz("ioscc 120hz fail " + (why == null ? "" : why));
+        }
+    }
+
+    private static boolean supportsHighRefresh(View v) {
+        try {
+            Display d = null;
+            try {
+                if (v != null) d = v.getDisplay();
+            } catch (Throwable ignored) {
+            }
+            if (d == null && v != null) {
+                try {
+                    DisplayManager dm = (DisplayManager) v.getContext()
+                            .getSystemService(Context.DISPLAY_SERVICE);
+                    if (dm != null) d = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (d == null) return false;
+            try {
+                Display.Mode[] modes = d.getSupportedModes();
+                if (modes != null) {
+                    for (Display.Mode m : modes) {
+                        if (m != null && m.getRefreshRate() >= 119.5f) return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Display.Mode cur = d.getMode();
+                if (cur != null && cur.getRefreshRate() >= 119.5f) return true;
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 取窗口根视图的 WindowManager.LayoutParams：优先 getLayoutParams，退回 ViewRootImpl.mWindowAttributes。 */
+    private static WindowManager.LayoutParams windowLpFor(View root, View host) {
+        try {
+            if (root != null) {
+                ViewGroup.LayoutParams lp = root.getLayoutParams();
+                if (lp instanceof WindowManager.LayoutParams) return (WindowManager.LayoutParams) lp;
+            }
+            if (host != null && host != root) {
+                ViewGroup.LayoutParams lp = host.getLayoutParams();
+                if (lp instanceof WindowManager.LayoutParams) return (WindowManager.LayoutParams) lp;
+            }
+            View base = root != null ? root : host;
+            if (base != null) {
+                ViewParent p = base.getParent();
+                for (int i = 0; p != null && i < 4; i++) {
+                    try {
+                        Field f = p.getClass().getDeclaredField("mWindowAttributes");
+                        f.setAccessible(true);
+                        Object o = f.get(p);
+                        if (o instanceof WindowManager.LayoutParams) {
+                            return (WindowManager.LayoutParams) o;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        p = p.getParent();
+                    } catch (Throwable ignored) {
+                        p = null;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 控制中心显示时尝试把所在窗口 preferredRefreshRate 设为 120f；仅当面板支持 >=119.5Hz；失败回滚放弃。 */
+    private void enableHighRefresh(View host) {
+        if (hzApplied || hzSkip || host == null) return;
+        View root = null;
+        try {
+            root = host.getRootView();
+        } catch (Throwable ignored) {
+        }
+        if (root == null) root = host;
+        try {
+            if (!supportsHighRefresh(root)) {
+                hzSkip = true;
+                if (!hzFailLogged) {
+                    hzFailLogged = true;
+                    logHz("ioscc 120hz fail no>=119.5 mode");
+                }
+                return;
+            }
+            WindowManager wm = null;
+            try {
+                wm = (WindowManager) root.getContext().getSystemService(Context.WINDOW_SERVICE);
+            } catch (Throwable ignored) {
+            }
+            if (wm == null) {
+                failHz("no window manager");
+                return;
+            }
+            WindowManager.LayoutParams lp = windowLpFor(root, host);
+            if (lp == null) {
+                failHz("no window LP");
+                return;
+            }
+            hzTarget = root;
+            hzLp = lp;
+            hzOrigRate = lp.preferredRefreshRate;
+            lp.preferredRefreshRate = 120f;
+            try {
+                wm.updateViewLayout(root, lp);
+            } catch (Throwable t) {
+                try {
+                    lp.preferredRefreshRate = hzOrigRate;
+                } catch (Throwable ignored) {
+                }
+                try {
+                    wm.updateViewLayout(root, lp);
+                } catch (Throwable ignored) {
+                }
+                failHz("update " + t.getClass().getSimpleName());
+                hzTarget = null;
+                hzLp = null;
+                return;
+            }
+            hzApplied = true;
+            logHz("ioscc 120hz on orig=" + hzOrigRate);
+        } catch (Throwable t) {
+            failHz("enable " + t.getClass().getSimpleName());
+            hzTarget = null;
+            hzLp = null;
+        }
+    }
+
+    /** 控制中心隐藏/切后台时恢复窗口原 preferredRefreshRate；失败只记一次 fail，不再重试。 */
+    private void restoreHighRefresh() {
+        if (!hzApplied) return;
+        hzApplied = false;
+        View target = hzTarget;
+        WindowManager.LayoutParams lp = hzLp;
+        float orig = hzOrigRate;
+        boolean ok = false;
+        String err = "";
+        try {
+            if (target != null) {
+                WindowManager.LayoutParams cur = windowLpFor(target, null);
+                if (cur != null) lp = cur;
+                WindowManager wm = null;
+                try {
+                    wm = (WindowManager) target.getContext().getSystemService(Context.WINDOW_SERVICE);
+                } catch (Throwable ignored) {
+                }
+                if (wm != null && lp != null) {
+                    lp.preferredRefreshRate = orig;
+                    wm.updateViewLayout(target, lp);
+                    ok = true;
+                } else {
+                    err = "no wm/lp";
+                }
+            } else {
+                err = "no target";
             }
         } catch (Throwable t) {
-            Log.w(TAG, "shadebar ios hide failed", t);
+            err = t.getClass().getSimpleName();
+        }
+        hzTarget = null;
+        hzLp = null;
+        if (ok) {
+            logHz("ioscc 120hz off");
+        } else {
+            failHz("restore " + err);
         }
     }
 
@@ -769,6 +983,7 @@ final class QShadeBar {
         }
         if (v != null) {
             if (v != hooked) {
+                restoreHighRefresh();
                 hideIos();
                 restoreHidden();
                 removePreDraw();

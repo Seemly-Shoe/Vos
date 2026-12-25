@@ -149,7 +149,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.34"
+private const val VERSION = "v4.35"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1216,7 +1216,7 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
         FeatureEntry("状态栏", "总开关、时钟、电池字重与额外图标", CouiIcons.Filled.Battery, Detail.StatusBar),
         FeatureEntry(
             "控制中心",
-            "仿 iOS 全屏控制中心与状态栏联动",
+            "工具栏、音乐卡片、七合一与系统控制中心定制",
             ImageVector.vectorResource(R.drawable.ic_set_12_sliders),
             Detail.ControlCenter,
         ),
@@ -1262,25 +1262,32 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
     }
 }
 
-// ---------- 控制中心（统一仿 iOS 控制中心） ----------
+// ---------- 控制中心（对接真实系统控制中心） ----------
 
 /**
- * 控制中心设置页：本地 SharedPreferences("settings") 只保留总开关 qs_custom_v2。
+ * 控制中心设置页：在真实系统控制中心（原生 QS + 音乐卡片 + 七合一 + 右侧工具栏）基础上定制。
  *
- * 控制中心已统一为仿 iOS 全屏面板；旧的经典三页开关/七合一入口不再暴露。
- * 旧键（qs_toolbar / ios_interaction / music_card_custom / qs_seven_order / qs_seven_disc_colors /
- * qs_seven_on / cc_style）仍保留在本地偏好与 CcSettingsProvider 中，供旧代码/兼容读取。
+ * 本地 SharedPreferences("settings") 管总开关 qs_custom_v2 + 右侧工具栏 qs_toolbar +
+ * 七合一磁贴 qs_seven_on + iOS 互动效果 ios_interaction + 音乐卡片定制 music_card_custom，
+ * 以及七合一编辑写入的 qs_seven_order / qs_seven_disc_colors。
+ * 参考控制中心类经 CcSettingsProvider（authority com.vos.iosbar.controlcenter.set）读取
+ * 本应用本地 SharedPreferences("settings")，所以这里直接读写同一份本地偏好（不走 Remote/config 组）。
+ * 已不再提供控制中心样式切换；cc_style 等旧键仍保留在偏好与 provider 中供兼容读取。
  */
 @Composable
 private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var custom by remember { mutableStateOf(prefs.getBoolean("qs_custom_v2", true)) }
+    var toolbar by remember { mutableStateOf(prefs.getBoolean("qs_toolbar", true)) }
+    var sevenOn by remember { mutableStateOf(prefs.getBoolean("qs_seven_on", true)) }
+    var ios by remember { mutableStateOf(prefs.getBoolean("ios_interaction", true)) }
+    var music by remember { mutableStateOf(prefs.getBoolean("music_card_custom", false)) }
 
     Group(colors = colors) {
         SwitchRow(
             "控制中心定制",
-            "仿 iOS 全屏控制中心；关闭后恢复系统默认控制中心（仍显示仿 iOS 状态栏）",
+            "在系统控制中心基础上定制工具栏、音乐卡片与七合一；关闭后恢复系统默认控制中心（仍显示仿 iOS 状态栏）",
             custom,
             ready,
         ) { v ->
@@ -1289,9 +1296,60 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
         }
     }
 
+    Group(title = "控制中心设置", colors = colors) {
+        SwitchRow(
+            "右侧工具栏",
+            "点右侧图标在控制中心、音乐卡片和七合一之间切换",
+            toolbar,
+            ready,
+        ) { v ->
+            prefs.edit().putBoolean("qs_toolbar", v).apply()
+            toolbar = v
+        }
+        Divider()
+        SwitchRow(
+            "七合一磁贴",
+            "用七合一 2×2 圆盘替换控制中心的连接组磁贴；关闭后恢复系统磁贴",
+            sevenOn,
+            ready && custom,
+        ) { v ->
+            prefs.edit().putBoolean("qs_seven_on", v).apply()
+            sevenOn = v
+        }
+        Divider()
+        SwitchRow(
+            "iOS 互动效果",
+            "按压高光与跟手形变，覆盖磁贴、音乐卡片与七合一二级页",
+            ios,
+            ready,
+        ) { v ->
+            prefs.edit().putBoolean("ios_interaction", v).apply()
+            ios = v
+        }
+        Divider()
+        SwitchRow(
+            "音乐卡片定制",
+            "关闭后音乐卡片与二级页面恢复官方默认",
+            music,
+            ready,
+        ) { v ->
+            prefs.edit().putBoolean("music_card_custom", v).apply()
+            music = v
+        }
+        Divider()
+        LinkRow(
+            title = "七合一编辑",
+            summary = "选择磁贴、排列顺序与图标颜色",
+            enabled = ready,
+            onClick = {
+                runCatching { context.startActivity(Intent(context, CcEditorActivity::class.java)) }
+            },
+        )
+    }
+
     Footer(
-        text = "控制中心统一为仿 iOS 面板；关闭「控制中心定制」后恢复系统默认控制中心，仍显示仿 iOS 状态栏。"
-            + "状态栏、原子岛与其它设置在对应页面调整。",
+        text = "在真实系统控制中心基础上定制：右侧工具栏、七合一磁贴、iOS 互动效果与音乐卡片；"
+            + "关闭「控制中心定制」后恢复系统默认控制中心，仍显示仿 iOS 状态栏。七合一编辑改完点「保存」后生效。",
         color = colors.summary,
     )
 }
@@ -1897,6 +1955,8 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     var fastChargeIcon by remember { mutableStateOf(Remote.flag("fast_charge_icon", true)) }
     var locArrow by remember { mutableStateOf(Remote.flag("sys_location", true)) }
     var sbWifiFirst by remember { mutableStateOf(Remote.flag("sb_wifi_first", false)) }
+    var sbRatOnWifi by remember { mutableStateOf(Remote.flag("sb_rat_on_wifi", false)) }
+    var sbHotspotIcon by remember { mutableStateOf(Remote.flag("sb_hotspot_icon", true)) }
     var sbIslandHide by remember { mutableStateOf(Remote.flag("sb_island_hide_signal", false)) }
     var sbIslandHideIcons by remember { mutableStateOf(Remote.flag("sb_island_hide_icons", false)) }
     var sbRightShift by remember { mutableFloatStateOf(Remote.number("sb_right_shift", 0, 0, 40).toFloat()) }
@@ -1930,6 +1990,15 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         SwitchRow("网络标", "在信号格右侧显示 5G / 4G 等制式；关掉后信号格贴回电池", netType, ready && enabled) { v ->
             if (Remote.put("nettype", if (v) "1" else "0")) netType = v
+        }
+        Divider()
+        SwitchRow(
+            "WiFi 下仍显示 5G/4G",
+            "连上 WiFi 时也保留信号制式文字（默认隐藏）",
+            sbRatOnWifi,
+            ready && enabled,
+        ) { v ->
+            if (Remote.put("sb_rat_on_wifi", if (v) "1" else "0")) sbRatOnWifi = v
         }
         Divider()
         SliderBlock(
@@ -2173,6 +2242,15 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         SwitchRow("免打扰", "开着免打扰时显示", dnd, ready && enabled) { v ->
             if (Remote.put("sys_dnd", if (v) "1" else "0")) dnd = v
+        }
+        Divider()
+        SwitchRow(
+            "热点图标",
+            "开启热点后，在状态栏右侧显示热点（链环）图标",
+            sbHotspotIcon,
+            ready && enabled,
+        ) { v ->
+            if (Remote.put("sb_hotspot_icon", if (v) "1" else "0")) sbHotspotIcon = v
         }
     }
 
