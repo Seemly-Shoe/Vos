@@ -73,7 +73,6 @@ final class QShadeBar {
     private static final long TICK_HIDDEN_MS = 200L;
     private static final long SCAN_GAP_MS = 1500L;
     private static final String STYLE_IOS = "ios";
-    private static final String STYLE_CLASSIC = "classic";
     private static final float CC_VIEW_Z = 3900f;
 
     private static volatile QShadeBar INSTANCE;
@@ -107,10 +106,7 @@ final class QShadeBar {
     private String lastKeepLogRow = "";
     private boolean loggedVisible;
     private boolean loggedQsc;
-    private String loggedStyle = "";
     private int cachedBarHeight;
-    /** cc_style：provider 新键；"ios"(默认) 全屏仿 iOS 面板 / "classic" 保持 v4.28 经典三页。 */
-    private String ccStyle = STYLE_IOS;
     private IosControlCenterView ccView;
     private boolean ccShown;
     private boolean iosModeOn;
@@ -374,7 +370,9 @@ final class QShadeBar {
             // qs_custom_v2=false 时系统默认控制中心仍显示我们的状态栏（行位置 overlay），但不启用全屏仿 iOS 面板。
             customOn = true;
         }
-        boolean iosMode = customOn && qs && STYLE_IOS.equals(ccStyle);
+        // v4.34 统一：仿 iOS 玻璃控制中心只由总开关 + qs_custom_v2 决定，忽略 cc_style / 经典三页；
+        // qs_custom_v2=false 仍走下方“行位置 overlay + 隐藏原生行”的旧分支（系统默认控制中心显示 iOS 状态栏）。
+        boolean iosMode = customOn && qs;
         iosModeOn = iosMode;
         if (!iosMode) hideIos();
         if (customOn) {
@@ -437,33 +435,13 @@ final class QShadeBar {
         }
 
         if (customOn && iosMode) {
-            if (visible && host != null) {
-                // 顶部状态栏 overlay：IosBarView 定位到屏幕顶部 (0,0)，与 CC 面板同步显隐；z=4000 在 CC 之上
-                if (overlay == null) createOverlay(host.getContext());
-                IosBarView b = overlay;
-                if (b != null) {
-                    try {
-                        IosStatusBar s = IosStatusBar.current();
-                        IosBarView mainBar = s != null ? s.mainBarForTint() : null;
-                        if (mainBar != null && mainBar != b) b.shareStateFrom(mainBar);
-                        if (b.getParent() != host) attachOverlay((ViewGroup) host);
-                        if (b.getParent() == host) {
-                            updateHeight(b);
-                            if (mainBar != null && mainBar.getContentCenterY() > 0f) {
-                                b.setContentCenterY(mainBar.getContentCenterY());
-                            }
-                            syncTint(b);
-                            b.setOverlayGuards(0f, 0f);
-                            b.setTranslationY(-host.getPaddingTop());
-                            if (b.getVisibility() != View.VISIBLE) b.setVisibility(View.VISIBLE);
-                            b.setTranslationZ(4000f);
-                        }
-                    } catch (Throwable t) {
-                        Log.w(TAG, "shadebar ios top overlay failed", t);
-                    }
-                }
+            // v4.34 统一仿 iOS 26：ios 模式不 attach/显示 IosBarView 顶部 overlay（状态栏由
+            // IosControlCenterView 自绘）；若旧分支曾显示过 overlay，这里强制 GONE。
+            if (overlay != null && overlay.getVisibility() != View.GONE) {
+                overlay.setVisibility(View.GONE);
+            }
+            if (visible && host instanceof ViewGroup) {
                 showIos((ViewGroup) host);
-                if (b != null && b.getParent() == host) b.bringToFront();
             }
         } else if (customOn && visible) {
             if (overlay == null) createOverlay(host.getContext());
@@ -527,7 +505,7 @@ final class QShadeBar {
                     .append(" sf=").append(round2(sf)).append(" pf=").append(round2(pf))
                     .append(" qf=").append(round2(qf)).append(" nf=").append(round2(nf))
                     .append(" kh=").append(keepHidden ? 1 : 0)
-                    .append(" style=").append(iosMode ? "ios" : "classic");
+                    .append(" style=").append(iosMode ? STYLE_IOS : "row");
             RowInfo li = info != null ? info : rowInfo;
             if (li != null && li.row != null) {
                 sb.append(" row=").append(li.name)
@@ -549,10 +527,6 @@ final class QShadeBar {
         if (enabled && loggedQsc != qs) {
             loggedQsc = qs;
             IslandGlass.always("shadebar qs_custom_v2=" + qs);
-        }
-        if (enabled && !ccStyle.equals(loggedStyle)) {
-            loggedStyle = ccStyle;
-            IslandGlass.always("shadebar cc_style=" + ccStyle);
         }
     }
 
@@ -636,7 +610,8 @@ final class QShadeBar {
         }
     }
 
-    /** 读 qs_custom_v2：本地 provider（我们的 CcSettingsProvider），缓存 1.5s，不可用默认 true。 */
+    /** 读 qs_custom_v2：本地 provider（我们的 CcSettingsProvider），缓存 1.5s，不可用默认 true。
+     *  v4.34 起不再读取 cc_style（统一玻璃风仿 iOS 控制中心，无经典三页切换）。 */
     private boolean readQsCustom(long now) {
         if (now - qsCustomAt < PROVIDER_CACHE_MS) return qsCustom;
         try {
@@ -650,17 +625,8 @@ final class QShadeBar {
                 } else {
                     qsCustom = true;
                 }
-                if (b.containsKey("cc_style")) {
-                    String st = b.getString("cc_style");
-                    ccStyle = STYLE_CLASSIC.equalsIgnoreCase(st == null ? "" : st.trim())
-                            ? STYLE_CLASSIC : STYLE_IOS;
-                } else {
-                    // 新键未写入/旧 provider：默认 ios
-                    ccStyle = STYLE_IOS;
-                }
             } else {
                 qsCustom = true;
-                ccStyle = STYLE_IOS;
             }
         } catch (Throwable t) {
             qsCustomAt = now;

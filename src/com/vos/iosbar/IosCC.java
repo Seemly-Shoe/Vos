@@ -2,7 +2,9 @@ package com.vos.iosbar;
 
 import android.app.NotificationManager;
 import android.app.StatusBarManager;
+import android.app.WallpaperManager;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
@@ -12,6 +14,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.display.DisplayManager;
@@ -25,18 +29,33 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.OutcomeReceiver;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.AlarmClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.telephony.SignalStrength;
+import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
+import android.util.DisplayMetrics;
 import android.view.Display;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * 仿 iOS 控制中心的数据/动作桥（真实实现）。
@@ -52,11 +71,21 @@ final class IosCC {
     private static volatile IosCC sInst;
     private static final String TAG = "ioscc ";
     private static final long POLL_MS = 700L;
+    private static final long BACKDROP_CACHE_MS = 1500L;
+    private static final long BACKDROP_WAIT_MS = 85L;
+    private static final int BACKDROP_BASE_W = 720;
+    private static final String[] WEEKDAYS = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    private static final String[] LUNAR_MONTHS = {"正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"};
 
     private final Context c;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final MediaSessionPick mediaPick = new MediaSessionPick();
     private final Map<String, Long> logAt = new HashMap<>();
+    private final ExecutorService backdropExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "IosCC-backdrop");
+        t.setDaemon(true);
+        return t;
+    });
 
     private Listener listener;
     private boolean started;
@@ -85,6 +114,26 @@ final class IosCC {
     private int brightness = 50;
     private boolean autoBrightness;
     private int volume = 50;
+    // v4.34 cached status
+    private String dateHeaderText = "";
+    private String carrier = "";
+    private int batteryPct = 100;
+    private boolean batteryCharging;
+    private int signalBars = 4;
+    private int wifiBars = 3;
+    private String btName = "";
+    private String lastCarrierLogged = "\u0000";
+    private boolean btNameErrLogged;
+    private boolean signalErrLogged;
+    // v4.34 backdrop
+    private volatile Future<Bitmap> backdropJob;
+    private volatile Bitmap backdropBase;
+    private volatile long backdropBaseAt;
+    private volatile Bitmap backdropOut;
+    private volatile int backdropOutW;
+    private volatile long backdropOutAt;
+    private volatile long backdropFailAt;
+    private volatile boolean backdropOkLogged;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -162,12 +211,20 @@ final class IosCC {
             f.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
             f.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
             f.addAction(Intent.ACTION_CONFIGURATION_CHANGED);
+            f.addAction(Intent.ACTION_DATE_CHANGED);
+            f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            f.addAction(WifiManager.RSSI_CHANGED_ACTION);
+            f.addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED);
+            f.addAction("android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED");
+            f.addAction("android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED");
+            f.addAction("android.telephony.action.SUBSCRIPTION_INFO_CHANGED");
             c.registerReceiver(recv, f, Context.RECEIVER_NOT_EXPORTED);
             receiver = recv;
         } catch (Throwable t) {
             logRate("recv", "register recv err " + t);
         }
         registerTorch();
+        prewarmBackdrop();
         main.removeCallbacks(poll);
         main.post(poll);
         refreshNow(true);
@@ -365,6 +422,83 @@ final class IosCC {
         } catch (Throwable t) {
             logRate("media-r", "media read err " + t);
         }
+        // v4.34: date header (cross-day update), battery, carrier, signal, WiFi bars, Bluetooth audio name
+        try {
+            String dh = computeDateHeader();
+            if (dh != null && !dh.equals(dateHeaderText)) {
+                dateHeaderText = dh;
+                changed = true;
+            }
+        } catch (Throwable t) {
+            logRate("date-r", "date header err " + t);
+        }
+        try {
+            int pct = batteryPct;
+            boolean charging = batteryCharging;
+            Intent bi = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bi != null) {
+                int level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (level >= 0 && scale > 0) {
+                    pct = Math.max(0, Math.min(100, Math.round(level * 100f / scale)));
+                }
+                int status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+                int plugged = bi.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                charging = plugged != 0 && (status == BatteryManager.BATTERY_STATUS_CHARGING
+                        || status == BatteryManager.BATTERY_STATUS_FULL);
+            } else {
+                BatteryManager bm = (BatteryManager) c.getSystemService(Context.BATTERY_SERVICE);
+                if (bm != null) {
+                    int cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                    if (cap >= 0 && cap <= 100) pct = cap;
+                    try {
+                        charging = bm.isCharging();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (batteryPct != pct) { batteryPct = pct; changed = true; }
+            if (batteryCharging != charging) { batteryCharging = charging; changed = true; }
+        } catch (Throwable t) {
+            logRate("bat-r", "battery read err " + t);
+        }
+        try {
+            String cl = computeCarrierLabel();
+            if (cl == null) cl = "";
+            if (!cl.equals(carrier)) {
+                carrier = cl;
+                changed = true;
+            }
+            if (!cl.equals(lastCarrierLogged)) {
+                lastCarrierLogged = cl;
+                logRate("carrier", "carrier=" + (cl.isEmpty() ? "(none)" : cl));
+            }
+        } catch (Throwable t) {
+            logRate("carrier-r", "carrier read err " + t);
+        }
+        try {
+            int sl = readSignalLevel();
+            if (signalBars != sl) { signalBars = sl; changed = true; }
+        } catch (Throwable t) {
+            logRate("signal-r", "signal read err " + t);
+        }
+        try {
+            int wl = readWifiBars();
+            if (wifiBars != wl) { wifiBars = wl; changed = true; }
+        } catch (Throwable t) {
+            logRate("wifi-lvl", "wifi level err " + t);
+        }
+        try {
+            String bn = readBluetoothName();
+            if (bn == null) bn = "";
+            if (!bn.equals(btName)) {
+                btName = bn;
+                changed = true;
+                logRate("bt-name", "bluetoothName=" + (bn.isEmpty() ? "(none)" : bn));
+            }
+        } catch (Throwable t) {
+            logRate("bt-name", "bluetoothName err " + t);
+        }
         if (changed || force) notifyChanged();
     }
 
@@ -374,6 +508,379 @@ final class IosCC {
             return l != null && !l.isEmpty();
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    // ---------------- v4.34 status helpers ----------------
+    private String computeDateHeader() {
+        long now = System.currentTimeMillis();
+        java.util.Calendar cal = java.util.Calendar.getInstance(Locale.CHINA);
+        cal.setTimeInMillis(now);
+        int month = cal.get(java.util.Calendar.MONTH) + 1;
+        int day = cal.get(java.util.Calendar.DAY_OF_MONTH);
+        int dow = cal.get(java.util.Calendar.DAY_OF_WEEK);
+        String week = WEEKDAYS[Math.max(0, Math.min(6, dow - 1))];
+        String base = String.format(Locale.US, "%02d/%02d %s", month, day, week);
+        try {
+            android.icu.util.ChineseCalendar lunar = new android.icu.util.ChineseCalendar();
+            lunar.setTimeInMillis(now);
+            int lm = lunar.get(android.icu.util.Calendar.MONTH);
+            int ld = lunar.get(android.icu.util.Calendar.DAY_OF_MONTH);
+            boolean leap = lunar.get(android.icu.util.Calendar.IS_LEAP_MONTH) == 1;
+            if (lm >= 0 && lm < LUNAR_MONTHS.length && ld >= 1 && ld <= 30) {
+                return base + " " + (leap ? "闰" : "") + LUNAR_MONTHS[lm] + "月" + lunarDayName(ld);
+            }
+        } catch (Throwable t) {
+            logRate("date-lunar", "lunar err " + t);
+        }
+        return base;
+    }
+
+    private static String lunarDayName(int d) {
+        if (d == 10) return "初十";
+        if (d == 20) return "二十";
+        if (d == 30) return "三十";
+        String prefix = d < 10 ? "初" : (d < 20 ? "十" : (d < 30 ? "廿" : "三"));
+        int n = d % 10;
+        if (n <= 0 || n > 9) return prefix + "十";
+        return prefix + "一二三四五六七八九".charAt(n - 1);
+    }
+
+    private String computeCarrierLabel() {
+        String raw = "";
+        try {
+            TelephonyManagerHolder h = telephony();
+            if (h.tm instanceof TelephonyManager) {
+                TelephonyManager tm = (TelephonyManager) h.tm;
+                raw = cleanCarrier(tm.getNetworkOperatorName());
+                if (raw.isEmpty()) raw = cleanCarrier(tm.getSimOperatorName());
+            }
+        } catch (Throwable ignored) {
+        }
+        if (raw.isEmpty()) {
+            try {
+                TelephonyManager tm = (TelephonyManager) c.getSystemService(Context.TELEPHONY_SERVICE);
+                if (tm != null) {
+                    raw = cleanCarrier(tm.getNetworkOperatorName());
+                    if (raw.isEmpty()) raw = cleanCarrier(tm.getSimOperatorName());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (raw.isEmpty()) {
+            try {
+                SubscriptionManager sm = (SubscriptionManager) c.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+                if (sm != null) {
+                    SubscriptionInfo si = null;
+                    int sub = defaultDataSub();
+                    if (sub >= 0) {
+                        try {
+                            si = sm.getActiveSubscriptionInfo(sub);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (si == null) {
+                        try {
+                            List<SubscriptionInfo> list = sm.getActiveSubscriptionInfoList();
+                            if (list != null && !list.isEmpty()) si = list.get(0);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (si != null) {
+                        try {
+                            raw = cleanCarrier(si.getCarrierName());
+                        } catch (Throwable ignored) {
+                        }
+                        if (raw.isEmpty()) {
+                            try {
+                                raw = cleanCarrier(si.getDisplayName());
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        raw = raw.trim();
+        if (raw.isEmpty()) return "";
+        String name = normalizeCarrier(raw);
+        if (name.isEmpty()) return "";
+        if (name.toUpperCase(Locale.US).endsWith("HD")) return name;
+        return name + "HD";
+    }
+
+    private static String cleanCarrier(CharSequence cs) {
+        if (cs == null) return "";
+        String s = cs.toString().trim();
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        return s;
+    }
+
+    private static String normalizeCarrier(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || "无服务".equals(s) || "no service".equalsIgnoreCase(s) || "--".equals(s)) return "";
+        String up = s.toUpperCase(Locale.US);
+        if (s.contains("联通") || up.contains("UNICOM")) return "中国联通";
+        if (s.contains("移动") || up.contains("CHINA MOBILE") || up.contains("CMCC")) return "中国移动";
+        if (s.contains("电信") || up.contains("CHINA TELECOM") || up.contains("CTCC") || up.contains("TELECOM")) return "中国电信";
+        if (s.contains("广电") || up.contains("BROADCAST") || up.contains("CBN")) return "中国广电";
+        return s;
+    }
+
+    private int readSignalLevel() {
+        try {
+            TelephonyManagerHolder h = telephony();
+            if (h.tm instanceof TelephonyManager) {
+                SignalStrength ss = ((TelephonyManager) h.tm).getSignalStrength();
+                if (ss != null) {
+                    int l = ss.getLevel();
+                    if (l >= 0 && l <= 4) return l;
+                }
+            }
+        } catch (Throwable t) {
+            if (!signalErrLogged) {
+                signalErrLogged = true;
+                logRate("signal-r", "signal err " + t);
+            }
+        }
+        return 4;
+    }
+
+    private int readWifiBars() {
+        try {
+            if (!wifiConnected) return 0;
+            int rssi = Integer.MIN_VALUE;
+            try {
+                ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+                Network n = cm == null ? null : cm.getActiveNetwork();
+                NetworkCapabilities nc = (n == null || cm == null) ? null : cm.getNetworkCapabilities(n);
+                if (nc != null && nc.getTransportInfo() instanceof WifiInfo) {
+                    rssi = ((WifiInfo) nc.getTransportInfo()).getRssi();
+                }
+            } catch (Throwable ignored) {
+            }
+            if (rssi <= -127 || rssi >= 0) {
+                try {
+                    WifiManager wm = (WifiManager) c.getSystemService(Context.WIFI_SERVICE);
+                    WifiInfo wi = wm == null ? null : wm.getConnectionInfo();
+                    if (wi != null) rssi = wi.getRssi();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (rssi > -127 && rssi < 0) {
+                // 与 StatusCollector.arcsFor 一致：>=-70 满格 3，>=-80 两格，否则一格。
+                return rssi >= -70 ? 3 : (rssi >= -80 ? 2 : 1);
+            }
+            return 3;
+        } catch (Throwable t) {
+            logRate("wifi-lvl", "wifi bars err " + t);
+            return 3;
+        }
+    }
+
+    private String readBluetoothName() {
+        try {
+            BluetoothManager bm = (BluetoothManager) c.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter ba = bm == null ? null : bm.getAdapter();
+            if (bm == null || ba == null || !ba.isEnabled()) return "";
+            Throwable err = null;
+            int[] profiles = new int[]{BluetoothProfile.A2DP, BluetoothProfile.HEADSET, 22 /* LE_AUDIO */};
+            for (int profile : profiles) {
+                try {
+                    List<BluetoothDevice> list = bm.getConnectedDevices(profile);
+                    if (list == null) continue;
+                    for (BluetoothDevice d : list) {
+                        if (d == null) continue;
+                        String n = null;
+                        try {
+                            n = d.getAlias();
+                        } catch (Throwable ignored) {
+                        }
+                        if (n == null || n.trim().isEmpty()) {
+                            try {
+                                n = d.getName();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (n != null && !n.trim().isEmpty()) return n.trim();
+                    }
+                } catch (Throwable t) {
+                    err = t;
+                }
+            }
+            if (err != null && !btNameErrLogged) {
+                btNameErrLogged = true;
+                logRate("bt-name", "bluetoothName err " + err);
+            }
+            return "";
+        } catch (Throwable t) {
+            if (!btNameErrLogged) {
+                btNameErrLogged = true;
+                logRate("bt-name", "bluetoothName err " + t);
+            }
+            return "";
+        }
+    }
+
+    // ---------------- v4.34 backdrop ----------------
+    private void prewarmBackdrop() {
+        try {
+            long now = SystemClock.uptimeMillis();
+            if (backdropBase != null && !backdropBase.isRecycled() && now - backdropBaseAt < BACKDROP_CACHE_MS) return;
+            Future<Bitmap> f = backdropJob;
+            if (f != null) {
+                if (!f.isDone()) return;
+                try {
+                    Bitmap b = f.get();
+                    if (b != null) {
+                        storeBackdropBase(b, now);
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                }
+                backdropJob = null;
+                backdropFailAt = now;
+                return;
+            }
+            if (now - backdropFailAt < BACKDROP_CACHE_MS) return;
+            backdropJob = backdropExec.submit(this::loadWallpaperBackdropBase);
+        } catch (Throwable t) {
+            logRate("backdrop", "prewarm err " + t);
+        }
+    }
+
+    private Bitmap waitBackdropBase(long now) {
+        Future<Bitmap> f = backdropJob;
+        if (f != null && f.isDone()) {
+            try {
+                Bitmap b = f.get();
+                if (b != null) {
+                    storeBackdropBase(b, now);
+                    return b;
+                }
+            } catch (Throwable ignored) {
+            }
+            f = null;
+            backdropJob = null;
+            backdropFailAt = now;
+            return null;
+        }
+        if (now - backdropFailAt < BACKDROP_CACHE_MS) return null;
+        if (f == null) {
+            try {
+                f = backdropExec.submit(this::loadWallpaperBackdropBase);
+                backdropJob = f;
+            } catch (Throwable t) {
+                backdropFailAt = now;
+                logRate("backdrop", "submit err " + t);
+                return null;
+            }
+        }
+        try {
+            Bitmap b = f.get(BACKDROP_WAIT_MS, TimeUnit.MILLISECONDS);
+            if (b != null) {
+                storeBackdropBase(b, now);
+                return b;
+            }
+            backdropJob = null;
+            backdropFailAt = now;
+            logRate("backdrop", "wallpaper empty");
+            return null;
+        } catch (TimeoutException te) {
+            logRate("backdrop", "wallpaper load timeout");
+            return null;
+        } catch (Throwable t) {
+            backdropFailAt = now;
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            logRate("backdrop", "wallpaper load err " + cause);
+            return null;
+        }
+    }
+
+    private void storeBackdropBase(Bitmap b, long now) {
+        backdropBase = b;
+        backdropBaseAt = now;
+        backdropOut = null;
+        backdropOutW = 0;
+        backdropOutAt = 0;
+        backdropFailAt = 0;
+        backdropJob = null;
+        if (!backdropOkLogged) {
+            backdropOkLogged = true;
+            logRate("backdrop-ok", "backdrop wallpaper " + b.getWidth() + "x" + b.getHeight());
+        }
+    }
+
+    /** 工作线程：读系统壁纸并裁成屏幕比例；不写共享状态、不记日志（由主线程处理失败）。 */
+    private Bitmap loadWallpaperBackdropBase() {
+        try {
+            WallpaperManager wm = WallpaperManager.getInstance(c);
+            if (wm == null) return null;
+            Drawable d = null;
+            try {
+                d = wm.getDrawable();
+            } catch (Throwable ignored) {
+            }
+            if (d == null) {
+                try {
+                    d = wm.peekDrawable();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (d == null) return null;
+            int sw = 0;
+            int sh = 0;
+            try {
+                DisplayManager dm = (DisplayManager) c.getSystemService(Context.DISPLAY_SERVICE);
+                Display disp = dm == null ? null : dm.getDisplay(Display.DEFAULT_DISPLAY);
+                if (disp != null) {
+                    DisplayMetrics m = new DisplayMetrics();
+                    disp.getRealMetrics(m);
+                    sw = m.widthPixels;
+                    sh = m.heightPixels;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (sw <= 0 || sh <= 0) {
+                try {
+                    DisplayMetrics m = c.getResources().getDisplayMetrics();
+                    sw = m.widthPixels;
+                    sh = m.heightPixels;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (sw <= 0 || sh <= 0) {
+                sw = 1080;
+                sh = 2400;
+            }
+            int bw = Math.min(BACKDROP_BASE_W, Math.max(1, sw));
+            int bh = Math.max(1, Math.round(bw * (float) sh / (float) sw));
+            if (bh > bw * 4) bh = bw * 4;
+            Bitmap out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(out);
+            int dw = d.getIntrinsicWidth();
+            int dh = d.getIntrinsicHeight();
+            if (dw <= 0 || dh <= 0) {
+                dw = sw;
+                dh = sh;
+            }
+            // 中心裁切铺满（保持屏幕宽高比）。
+            float scale = Math.max((float) bw / (float) dw, (float) bh / (float) dh);
+            float tx = (bw - dw * scale) / 2f;
+            float ty = (bh - dh * scale) / 2f;
+            cv.save();
+            cv.translate(tx, ty);
+            cv.scale(scale, scale);
+            d.setBounds(0, 0, dw, dh);
+            d.draw(cv);
+            cv.restore();
+            return out;
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -1050,6 +1557,127 @@ final class IosCC {
             launchAfterCollapse(i, "Vos 设置");
         } catch (Throwable t) {
             logRate("open", "vos settings err " + t);
+        }
+    }
+
+    // ---------------- v4.34 统一仿 iOS 控制中心（顶部日期/运营商/状态、玻璃背景、更多开关） ----------------
+    /** 顶部左侧日期，如 "12/23 周三 冬月十五"。 */
+    String dateHeader() {
+        String s = dateHeaderText;
+        if (s == null || s.isEmpty()) {
+            try {
+                s = computeDateHeader();
+                dateHeaderText = s;
+            } catch (Throwable t) {
+                s = "";
+            }
+        }
+        return s == null ? "" : s;
+    }
+    /** 顶部右侧运营商，如 "中国联通HD"。 */
+    String carrierLabel() { return carrier == null ? "" : carrier; }
+    int batteryPercent() { return batteryPct; }
+    boolean batteryCharging() { return batteryCharging; }
+    /** 0..4 信号格（数据卡优先）。 */
+    int signalLevel() { return signalBars; }
+    /** 0..3 WiFi 格。 */
+    int wifiLevel() { return wifiBars; }
+    /** 已连接蓝牙设备名，未知/未连接返回 ""。 */
+    String bluetoothName() { return btName == null ? "" : btName; }
+    /** 自动亮度开关（玻璃控制中心的太阳 A 圆钮）。 */
+    void toggleAutoBrightness() {
+        try {
+            int mode = Settings.System.getInt(c.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
+            boolean target = mode != Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC;
+            boolean ok = Settings.System.putInt(c.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    target ? Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC : Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+            if (ok) {
+                logRate("auto-br", "auto brightness -> " + target);
+            } else {
+                logRate("auto-br", "auto brightness write false");
+                toast("无法切换自动亮度");
+            }
+        } catch (Throwable t) {
+            logRate("auto-br", "auto brightness err " + t);
+            toast("无法切换自动亮度");
+        }
+        later();
+    }
+    /** 电源键（顶部右侧 ⏻）：打开系统电源菜单。 */
+    void showPowerMenu() {
+        try {
+            StatusBarManager sbm = (StatusBarManager) c.getSystemService(Context.STATUS_BAR_SERVICE);
+            if (sbm == null) {
+                logRate("power", "showPowerMenu no statusbar service");
+                toast("无法打开电源菜单");
+                return;
+            }
+            Executor exec = c.getMainExecutor();
+            if (exec == null) exec = command -> main.post(command);
+            sbm.showPowerMenu(exec, new OutcomeReceiver<Integer, Throwable>() {
+                @Override public void onResult(Integer result) {
+                    try {
+                        logRate("power", "powerMenu result=" + result);
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                @Override public void onError(Throwable error) {
+                    try {
+                        logRate("power", "powerMenu err " + error);
+                    } catch (Throwable ignored) {
+                    }
+                    toast("无法打开电源菜单");
+                }
+            });
+            logRate("power", "powerMenu requested");
+        } catch (Throwable t) {
+            logRate("power", "powerMenu fail " + t);
+            toast("无法打开电源菜单");
+        }
+    }
+    /** 供控制中心背景做毛玻璃：返回当前屏幕（或壁纸）的降采样位图；失败返回 null。 */
+    Bitmap captureBackdrop(int maxWidth) {
+        try {
+            int want = maxWidth <= 0 ? BACKDROP_BASE_W : Math.min(maxWidth, 2048);
+            long now = SystemClock.uptimeMillis();
+            Bitmap base = backdropBase;
+            boolean baseFresh = base != null && !base.isRecycled() && now - backdropBaseAt < BACKDROP_CACHE_MS;
+            Bitmap out = backdropOut;
+            if (out != null && !out.isRecycled() && backdropOutW <= want
+                    && now - backdropOutAt < BACKDROP_CACHE_MS) {
+                if (!baseFresh) prewarmBackdrop();
+                return out;
+            }
+            if (!baseFresh) {
+                if (base == null || base.isRecycled()) {
+                    base = waitBackdropBase(now);
+                    if (base == null || base.isRecycled()) return null;
+                } else {
+                    // 过期缓存先照常返回（避免掉帧），同时后台刷新；下次拿到新壁纸。
+                    prewarmBackdrop();
+                    Bitmap nb = backdropBase;
+                    if (nb != null && !nb.isRecycled()) base = nb;
+                }
+            }
+            if (base == null || base.isRecycled()) return null;
+            int bw = base.getWidth();
+            if (bw <= want) {
+                backdropOut = base;
+                backdropOutW = bw;
+                backdropOutAt = now;
+                return base;
+            }
+            int bh = Math.max(1, Math.round(base.getHeight() * (float) want / (float) bw));
+            out = Bitmap.createScaledBitmap(base, want, bh, true);
+            if (out == null) return null;
+            backdropOut = out;
+            backdropOutW = want;
+            backdropOutAt = now;
+            return out;
+        } catch (Throwable t) {
+            logRate("backdrop", "capture err " + t);
+            return null;
         }
     }
 }

@@ -7,13 +7,13 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -27,51 +27,64 @@ import android.view.animation.PathInterpolator;
 
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * 仿 iOS 18/26 控制中心全屏面板（v4.29）。
+ * 仿 iOS 26 控制中心全屏面板（v4.34 统一玻璃风）。
  *
- * <p>由 {@link QShadeBar} 在 {@code cc_style=ios} 时挂到 NotificationShadeWindowView 上；
- * 数据/动作全部通过 {@link IosCC}，本类只负责绘制与触摸/动画。两页：
- * 第 0 页（连接卡 + 音乐卡、2x2 圆按钮 + 亮度/音量竖滑块、4 个圆按钮），第 1 页（8 个圆按钮网格）。
- * 顶部状态栏由 QShadeBar 的 IosBarView overlay 负责（z 更高），本视图只预留 topInset。</p>
+ * <p>由 {@link QShadeBar} 在仿 iOS 状态栏/控制中心总开关开启时挂到 NotificationShadeWindowView 上；
+ * 数据/动作全部通过 {@link IosCC}，本类只负责绘制与触摸/动画。单页：顶部日期/运营商/信号/WiFi/电池 +
+ * 左上设置/右上电源小圆钮；Hero 左音乐卡、右三条胶囊（蜂窝/WLAN/蓝牙）；中部左亮度/音量竖滑块、右 2×2
+ * 圆钮（录屏/静音/旋转锁定/自动亮度）；下部 4×2 圆钮。无翻页、无 page dots；上滑收起。</p>
  */
 final class IosControlCenterView extends View {
     private static final String TAG = "iOSBar";
 
-    // ---- palette ----
-    private static final int COLOR_BG_TOP = 0xFF0A0A0D;
-    private static final int COLOR_BG_BOTTOM = 0xFF15151B;
-    private static final int COLOR_CARD = 0x26FFFFFF;
-    private static final int COLOR_CARD_BORDER = 0x24FFFFFF;
-    private static final int COLOR_BLUE = 0xFF0A84FF;
-    private static final int COLOR_BTN_OFF = 0x33FFFFFF;
-    private static final int COLOR_TRACK = 0x33FFFFFF;
-    private static final int COLOR_FILL = 0xF4FFFFFF;
+    // ---- palette（深玻璃 + iOS 系统色）----
+    private static final int COLOR_BG_TOP = 0xFF0B0B10;
+    private static final int COLOR_BG_BOTTOM = 0xFF14141B;
+    private static final int COLOR_CARD = 0x33000000;
+    private static final int COLOR_CARD_BORDER = 0x33FFFFFF;
+    private static final int COLOR_GLASS_DARK = 0x33000000;
+    private static final int COLOR_GLASS_BORDER = 0x33FFFFFF;
+    private static final int COLOR_PILL = 0x40FFFFFF;
+    private static final int COLOR_PILL_BORDER = 0x5CFFFFFF;
+    private static final int COLOR_TRACK = 0x33000000;
+    private static final int COLOR_TRACK_BORDER = 0x33FFFFFF;
+    private static final int COLOR_SLIDER_FILL = 0x59FFFFFF;
     private static final int COLOR_TEXT = 0xFFFFFFFF;
-    private static final int COLOR_TEXT_DIM = 0x99FFFFFF;
+    private static final int COLOR_TEXT_DIM = 0xB3FFFFFF;
+    private static final int COLOR_TEXT_DIM2 = 0x99FFFFFF;
     private static final int COLOR_DARK_ICON = 0xFF121216;
 
+    private static final int ACCENT_RED = 0xFFFF453A;
+    private static final int ACCENT_YELLOW = 0xFFFFD60A;
+    private static final int ACCENT_ORANGE = 0xFFFF9F0A;
+    private static final int ACCENT_GREEN = 0xFF30D158;
+    private static final int ACCENT_BLUE = 0xFF0A84FF;
+    private static final int ACCENT_PURPLE = 0xFFBF5AF2;
+    private static final int ACCENT_GRAY = 0xFF8E8E93;
+
     private static final int KIND_BTN = 0;
-    private static final int KIND_SLIDER = 1;
-    private static final int KIND_DOT = 2;
+    private static final int KIND_TOP_BTN = 1;
+    private static final int KIND_PILL = 2;
     private static final int KIND_MEDIA_BTN = 3;
+    private static final int KIND_SLIDER = 4;
 
     private static final long SLIDER_SEND_GAP_MS = 60L;
     private static final long PENDING_MS = 750L;
-    private static final float HORIZONTAL_SWIPE_RATIO = 0.35f;
+    private static final float SWIPE_CLOSE_DP = 36f;
+    private static final float SWIPE_CLOSE_RATIO = 1.2f;
 
     private static final class Item {
         int kind;
         String id;
         String icon;
         float l, t, r, b, cx, cy, rad;
-        int dotPage;
-        boolean media;
 
         Item(int kind, String id) {
             this.kind = kind;
@@ -89,40 +102,45 @@ final class IosControlCenterView extends View {
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint bgBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final PorterDuffColorFilter filterWhite =
             new PorterDuffColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN);
     private final PorterDuffColorFilter filterDark =
             new PorterDuffColorFilter(COLOR_DARK_ICON, PorterDuff.Mode.SRC_IN);
+    private final HashMap<Integer, PorterDuffColorFilter> tintFilters = new HashMap<>();
     private final Path clipPath = new Path();
+    private final Path boltPath = new Path();
     private final RectF tmpRect = new RectF();
     private final RectF tmpDst = new RectF();
-    private final RectF cardConn = new RectF();
+    private final RectF srcRect = new RectF();
+    private final Rect srcInt = new Rect();
     private final RectF cardMusic = new RectF();
-    private final List<Item> page0 = new ArrayList<>();
-    private final List<Item> page1 = new ArrayList<>();
-    private final List<Item> dots = new ArrayList<>();
+    private final List<Item> items = new ArrayList<>();
     private final HashMap<String, Bitmap> iconCache = new HashMap<>();
     private final HashSet<String> iconMissing = new HashSet<>();
+
     private LinearGradient bgShader;
+    private LinearGradient topScrimShader;
+    private LinearGradient bottomScrimShader;
+    private RadialGradient glowBlue;
+    private RadialGradient glowOrange;
+    private RadialGradient glowPurple;
+    private Bitmap backdrop;
+    private int backdropRetries;
+
     private int lastW, lastH;
     private float lastTopInset = -1f;
     private float topInset;
-    private float cardH, cardW, row1Y, row2Y, row3Y, dotsY;
+    private float heroTop, heroBottom, midTop, midBottom, bottomTop;
     private float coverL, coverT, coverSize;
-    private float mediaPrevCx, mediaPlayCx, mediaNextCx, mediaBtnCy, mediaBtnRad;
+    private float mediaBtnCy, mediaBtnRad;
 
     // ---- state ----
     private boolean shown;
     private float showT = 1f;
     private ValueAnimator showAnim;
-    private int currentPage;
-    private float pageScroll;             // px, 0..w
-    private boolean pageAnimating;
-    private ValueAnimator pageAnim;
-    private boolean draggingPage;
-    private float startPageScroll;
     private float collapseLift;
-    private float downX, downY, lastX, lastY, lastMoveAt, velX;
+    private float downX, downY, lastX, lastY;
     private int activePointerId = -1;
     private boolean gestureMoved, collapsing;
     private Item pressedTarget;
@@ -138,6 +156,8 @@ final class IosControlCenterView extends View {
     private long pendingBrightnessUntil, pendingVolumeUntil;
     private long lastErrAt;
     private String lastErr = "";
+    private int fallbackDateKey = -1;
+    private String fallbackDate = "";
 
     private final IosCC.Listener ccListener = new IosCC.Listener() {
         @Override public void onIosCCChanged() {
@@ -179,7 +199,10 @@ final class IosControlCenterView extends View {
         tfRegular = Typeface.create("sans-serif", Typeface.NORMAL);
         fillPaint.setStyle(Paint.Style.FILL);
         strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeCap(Paint.Cap.ROUND);
+        strokePaint.setStrokeJoin(Paint.Join.ROUND);
         textPaint.setTextAlign(Paint.Align.LEFT);
+        bgBitmapPaint.setFilterBitmap(true);
         setClickable(true);
         setFocusable(true);
         setFocusableInTouchMode(false);
@@ -204,7 +227,7 @@ final class IosControlCenterView extends View {
         invalidate();
     }
 
-    /** QShadeBar 在真正显示时调用：启动轮询/监听、播放入场动画（alpha 0→1 + scale 0.96→1，180ms）。 */
+    /** QShadeBar 真正显示时调用：启动轮询/监听、抓取背景、播放入场动画。 */
     void onShown() {
         if (shown) return;
         shown = true;
@@ -217,22 +240,23 @@ final class IosControlCenterView extends View {
         } catch (Throwable t) {
             logErr("start " + t);
         }
+        backdropRetries = 0;
+        loadBackdrop();
         startShowAnim();
         postInvalidateOnAnimation();
-        IslandGlass.always("ioscc ui show page=" + currentPage);
+        try {
+            IslandGlass.always("ioscc ui show v434 bd=" + (backdrop != null ? 1 : 0));
+        } catch (Throwable ignored) {
+        }
     }
 
-    /** QShadeBar 隐藏/收起/关闭定制/熄屏时调用：停止轮询/监听并复位触摸、动画。 */
+    /** QShadeBar 隐藏/收起/关闭定制/熄屏时调用：停止轮询/监听并复位触摸、动画、背景。 */
     void onHidden() {
         boolean was = shown;
         shown = false;
         ValueAnimator oldShow = showAnim;
         showAnim = null;
         cancelAnim(oldShow);
-        ValueAnimator oldPage = pageAnim;
-        pageAnim = null;
-        cancelAnim(oldPage);
-        pageAnimating = false;
         ValueAnimator oldPress = pressAnim;
         pressAnim = null;
         cancelAnim(oldPress);
@@ -241,19 +265,23 @@ final class IosControlCenterView extends View {
         pressT = 0f;
         sliderDragging = false;
         sliderTarget = null;
-        draggingPage = false;
         collapsing = false;
         collapseLift = 0f;
         activePointerId = -1;
         gestureMoved = false;
-        pageScroll = currentPage * getWidth();
+        backdrop = null;
         showT = 1f;
         try {
             if (cc != null) cc.stop();
         } catch (Throwable t) {
             logErr("stop " + t);
         }
-        if (was) IslandGlass.always("ioscc ui hide page=" + currentPage);
+        if (was) {
+            try {
+                IslandGlass.always("ioscc ui hide v434");
+            } catch (Throwable ignored) {
+            }
+        }
         postInvalidateOnAnimation();
     }
 
@@ -274,12 +302,17 @@ final class IosControlCenterView extends View {
         ValueAnimator oldShow = showAnim;
         showAnim = null;
         cancelAnim(oldShow);
-        ValueAnimator oldPage = pageAnim;
-        pageAnim = null;
-        cancelAnim(oldPage);
         ValueAnimator oldPress = pressAnim;
         pressAnim = null;
         cancelAnim(oldPress);
+        pressedTarget = null;
+        pulseTarget = null;
+        sliderDragging = false;
+        sliderTarget = null;
+        collapsing = false;
+        collapseLift = 0f;
+        activePointerId = -1;
+        backdrop = null;
         try {
             if (cc != null) {
                 cc.setListener(null);
@@ -298,7 +331,37 @@ final class IosControlCenterView extends View {
         } catch (Throwable t) {
             logErr("size " + t);
         }
-        pageScroll = currentPage * w;
+        invalidate();
+    }
+
+    /** 抓取降采样背景；失败/异常用深色渐变+光晕兜底。只读 IosCC，不缓存到磁盘。 */
+    private void loadBackdrop() {
+        Bitmap bm = null;
+        long t0 = SystemClock.uptimeMillis();
+        try {
+            if (cc != null) bm = cc.captureBackdrop(96);
+        } catch (Throwable t) {
+            logErr("backdrop " + t);
+        }
+        if (bm != null && (bm.isRecycled() || bm.getWidth() <= 0 || bm.getHeight() <= 0)) bm = null;
+        backdrop = bm;
+        long dt = SystemClock.uptimeMillis() - t0;
+        try {
+            IslandGlass.always("ioscc ui backdrop="
+                    + (bm == null ? "null" : (bm.getWidth() + "x" + bm.getHeight()))
+                    + " ms=" + dt);
+        } catch (Throwable ignored) {
+        }
+        invalidate();
+        if (bm == null && shown && backdropRetries < 2) {
+            // 壁纸首次加载可能超过等待上限：显示期间短暂重试两次，拿到后自动重绘
+            backdropRetries++;
+            postDelayed(() -> {
+                if (shown) {
+                    try { loadBackdrop(); } catch (Throwable ignored) {}
+                }
+            }, 380L);
+        }
     }
 
     // ------------------------------------------------------------------ layout
@@ -308,139 +371,127 @@ final class IosControlCenterView extends View {
         lastW = w;
         lastH = h;
         lastTopInset = topInset;
-        page0.clear();
-        page1.clear();
-        dots.clear();
+        items.clear();
+        pressedTarget = null;
+        pulseTarget = null;
+        sliderTarget = null;
+        sliderDragging = false;
+
         float m = 16f * d;
         float gap = 12f * d;
-        dotsY = h - 26f * d;
+        float colW = (w - 2f * m - gap) / 2f;
+        float heroH = 150f * d;
+        heroTop = topInset + 58f * d;
+        heroBottom = heroTop + heroH;
+
+        // top + / power buttons
+        float topBtnCy = topInset > 0f ? topInset * 0.55f : 18f * d;
+        float topBtnR = 17f * d;
+        addButton(items, KIND_TOP_BTN, "top_plus", "", m + topBtnR, topBtnCy, topBtnR);
+        addButton(items, KIND_TOP_BTN, "top_power", "", w - m - topBtnR, topBtnCy, topBtnR);
+
+        // hero left: music card
+        float musicL = m, musicR = m + colW;
+        cardMusic.set(musicL, heroTop, musicR, heroBottom);
+        float pad = 14f * d;
+        coverSize = 62f * d;
+        coverL = musicL + pad;
+        coverT = heroTop + pad;
+        mediaBtnRad = 22f * d;
+        mediaBtnCy = heroBottom - 29f * d;
+        float musicCx = (musicL + musicR) / 2f;
+        float mediaStep = 54f * d;
+        addMediaButton(items, "media_prev", musicCx - mediaStep, mediaBtnCy, mediaBtnRad);
+        addMediaButton(items, "media_play", musicCx, mediaBtnCy, mediaBtnRad);
+        addMediaButton(items, "media_next", musicCx + mediaStep, mediaBtnCy, mediaBtnRad);
+
+        // hero right: three capsules
+        float pillL = m + colW + gap;
+        float pillR = w - m;
+        float pillH = 44f * d;
+        float pillGap = 8f * d;
+        addPill(items, "pill_cellular", "cellular", pillL, heroTop, pillR, heroTop + pillH);
+        addPill(items, "pill_wifi", "wifi", pillL, heroTop + pillH + pillGap,
+                pillR, heroTop + 2f * pillH + pillGap);
+        addPill(items, "pill_bluetooth", "bluetooth", pillL, heroTop + 2f * (pillH + pillGap),
+                pillR, heroTop + 3f * pillH + 2f * pillGap);
+
+        // middle: two vertical sliders (left) + 2x2 buttons (right)
+        midTop = heroBottom + 14f * d;
+        float sliderW = 66f * d;
+        float sliderH = 155f * d;
+        float sliderGap = 12f * d;
+        float s1L = m, s1R = s1L + sliderW;
+        float s2L = s1R + sliderGap, s2R = s2L + sliderW;
+        midBottom = midTop + sliderH;
+        addSlider(items, "brightness", "sun", s1L, midTop, s1R, midBottom);
+        addSlider(items, "volume", "speaker", s2L, midTop, s2R, midBottom);
+
+        float dBtn = 62f * d;
+        float g2 = 18f * d;
+        float areaL = s2R + 12f * d;
+        float areaR = w - m;
+        float areaW = Math.max(0f, areaR - areaL);
+        float gridW = 2f * dBtn + g2;
+        float gridH = 2f * dBtn + g2;
+        float gx = areaL + Math.max(0f, (areaW - gridW) / 2f);
+        float gy = midTop + Math.max(0f, (sliderH - gridH) / 2f);
+        float c1 = gx + dBtn / 2f;
+        float c2 = gx + dBtn + g2 + dBtn / 2f;
+        float r1 = gy + dBtn / 2f;
+        float r2 = gy + dBtn + g2 + dBtn / 2f;
+        addButton(items, KIND_BTN, "record", "record", c1, r1, dBtn / 2f);
+        addButton(items, KIND_BTN, "silent", "silent", c2, r1, dBtn / 2f);
+        addButton(items, KIND_BTN, "rotation", "rotation", c1, r2, dBtn / 2f);
+        addButton(items, KIND_BTN, "autobrightness", "sun", c2, r2, dBtn / 2f);
+
+        // bottom: 4 x 2 round buttons
+        bottomTop = midBottom + 14f * d;
+        float dB = 62f * d;
+        float gap4 = (w - 2f * m - 4f * dB) / 3f;
+        if (gap4 < 8f * d) {
+            gap4 = 8f * d;
+            dB = Math.max(36f * d, (w - 2f * m - 3f * gap4) / 4f);
+        }
+        float gridW4 = 4f * dB + 3f * gap4;
+        float startX = (w - gridW4) / 2f;
+        float rowGap = 18f * d;
+        float row1Cy = bottomTop + dB / 2f;
+        float row2Cy = row1Cy + dB + rowGap;
+        String[][] bottom = {
+                {"flashlight", "flashlight"}, {"airplane", "airplane"},
+                {"lowpower", "lowpower"}, {"mirroring", "mirroring"},
+                {"moon", "moon"}, {"hotspot", "hotspot"},
+                {"calculator", "calculator"}, {"camera", "camera"}
+        };
+        for (int i = 0; i < bottom.length; i++) {
+            int col = i % 4, row = i / 4;
+            float cx = startX + dB / 2f + col * (dB + gap4);
+            float cy = row == 0 ? row1Cy : row2Cy;
+            addButton(items, KIND_BTN, bottom[i][0], bottom[i][1], cx, cy, dB / 2f);
+        }
+
+        // shaders
         bgShader = new LinearGradient(0f, 0f, 0f, h, COLOR_BG_TOP, COLOR_BG_BOTTOM,
                 Shader.TileMode.CLAMP);
-        float top = topInset + 8f * d;
-        float contentBottom = dotsY - 16f * d;
-        float avail = contentBottom - top - 64f * d - gap * 2f;
-        cardH = Math.max(84f * d, Math.min(180f * d, avail / 2f));
-        cardW = (w - 2f * m - gap) / 2f;
-        row1Y = top;
-        row2Y = row1Y + cardH + gap;
-        row3Y = row2Y + cardH + gap;
-
-        // ---- row 1: connectivity card (left) + music card (right) ----
-        cardConn.set(m, row1Y, m + cardW, row1Y + cardH);
-        cardMusic.set(m + cardW + gap, row1Y, m + 2f * cardW + gap, row1Y + cardH);
-        float connGap = 18f * d;
-        float connD = Math.min(52f * d, (cardH - 24f * d - connGap) / 2f);
-        if (connD < 24f * d) connD = Math.max(18f * d, connD);
-        float half = (connD + connGap) / 2f;
-        float ccx = cardConn.centerX(), ccy = cardConn.centerY();
-        addButton(page0, "airplane", "airplane", ccx - half, ccy - half, connD / 2f);
-        addButton(page0, "cellular", "cellular", ccx + half, ccy - half, connD / 2f);
-        addButton(page0, "wifi", "wifi", ccx - half, ccy + half, connD / 2f);
-        addButton(page0, "bluetooth", "bluetooth", ccx + half, ccy + half, connD / 2f);
-
-        // music card geometry
-        float pad = 12f * d;
-        coverSize = Math.min(66f * d, Math.min(cardW - 2f * pad, cardH - 2f * pad - 36f * d));
-        if (coverSize < 28f * d) coverSize = Math.max(20f * d, cardW - 2f * pad);
-        coverL = cardMusic.left + pad;
-        coverT = cardMusic.top + pad;
-        mediaBtnCy = cardMusic.bottom - Math.min(30f * d, cardH * 0.17f);
-        mediaBtnRad = Math.min(24f * d, Math.min(cardW * 0.16f, cardH * 0.15f));
-        mediaPrevCx = cardMusic.left + Math.max(pad + mediaBtnRad, cardW * 0.20f);
-        mediaPlayCx = cardMusic.centerX();
-        mediaNextCx = cardMusic.right - Math.max(pad + mediaBtnRad, cardW * 0.20f);
-        addMediaButton(page0, "media_prev", mediaPrevCx, mediaBtnCy, mediaBtnRad);
-        addMediaButton(page0, "media_play", mediaPlayCx, mediaBtnCy, mediaBtnRad);
-        addMediaButton(page0, "media_next", mediaNextCx, mediaBtnCy, mediaBtnRad);
-
-        // ---- row 2: 2x2 buttons (left) + two vertical sliders (right) ----
-        float sliderW = Math.min(74f * d, Math.max(56f * d, (w - 2f * m - 12f * d) * 0.24f));
-        float sliderGap = 12f * d;
-        float slider2R = w - m, slider2L = slider2R - sliderW;
-        float slider1R = slider2L - sliderGap, slider1L = slider1R - sliderW;
-        float leftL = m, leftR = slider1L - 12f * d;
-        float leftW = Math.max(40f * d, leftR - leftL);
-        float g2 = 18f * d;
-        float d2 = Math.min(52f * d, Math.min((leftW - g2) / 2f, (cardH - g2) / 2f));
-        if (d2 < 20f * d) {
-            g2 = 8f * d;
-            d2 = Math.max(16f * d, Math.min(52f * d, Math.min((leftW - g2) / 2f, (cardH - g2) / 2f)));
-        }
-        float span = d2 * 2f + g2;
-        float sx = leftL + (leftW - span) / 2f;
-        float sy = row2Y + (cardH - span) / 2f;
-        float c1 = sx + d2 / 2f, c2 = sx + d2 + g2 + d2 / 2f;
-        float r1 = sy + d2 / 2f, r2 = sy + d2 + g2 + d2 / 2f;
-        addButton(page0, "rotation", "rotation", c1, r1, d2 / 2f);
-        addButton(page0, "silent", "silent", c2, r1, d2 / 2f);
-        addButton(page0, "moon", "moon", c1, r2, d2 / 2f);
-        addButton(page0, "lowpower", "lowpower", c2, r2, d2 / 2f);
-        addSlider(page0, "brightness", "sun", slider1L, row2Y, slider1R, row2Y + cardH);
-        addSlider(page0, "volume", "speaker", slider2L, row2Y, slider2R, row2Y + cardH);
-
-        // ---- row 3: 4 round buttons ----
-        float d3 = 64f * d;
-        float g3 = (w - 2f * m - 4f * d3) / 3f;
-        if (g3 < 8f * d) {
-            g3 = 8f * d;
-            d3 = Math.max(36f * d, (w - 2f * m - 3f * g3) / 4f);
-        }
-        float x0 = (w - (4f * d3 + 3f * g3)) / 2f + d3 / 2f;
-        float cy3 = row3Y + d3 / 2f;
-        addButton(page0, "flashlight", "flashlight", x0, cy3, d3 / 2f);
-        addButton(page0, "timer", "timer", x0 + (d3 + g3), cy3, d3 / 2f);
-        addButton(page0, "calculator", "calculator", x0 + 2f * (d3 + g3), cy3, d3 / 2f);
-        addButton(page0, "camera", "camera", x0 + 3f * (d3 + g3), cy3, d3 / 2f);
-
-        // ---- page 1: 4 x 2 large round buttons ----
-        float d4 = 64f * d;
-        float gx = (w - 2f * m - 4f * d4) / 3f;
-        if (gx < 10f * d) {
-            gx = 10f * d;
-            d4 = Math.max(36f * d, (w - 2f * m - 3f * gx) / 4f);
-        }
-        gx = Math.min(gx, 46f * d);
-        float gy = 28f * d;
-        float gridW = 4f * d4 + 3f * gx;
-        float gridH = 2f * d4 + gy;
-        float gridX = (w - gridW) / 2f;
-        float gridY = row1Y + 38f * d;
-        if (gridY + gridH > dotsY - 20f * d) {
-            gridY = Math.max(row1Y, (dotsY - 20f * d - gridH) / 2f);
-        }
-        String[][] p1 = {
-                {"flashlight", "flashlight"}, {"timer", "timer"},
-                {"calculator", "calculator"}, {"camera", "camera"},
-                {"record", "record"}, {"hotspot", "hotspot"},
-                {"mirroring", "mirroring"}, {"settings", "settings"}
-        };
-        for (int i = 0; i < p1.length; i++) {
-            int col = i % 4, row = i / 4;
-            float cx = gridX + d4 / 2f + col * (d4 + gx);
-            float cy = gridY + d4 / 2f + row * (d4 + gy);
-            addButton(page1, p1[i][0], p1[i][1], cx, cy, d4 / 2f);
-        }
-
-        // ---- page dots ----
-        float dotSpacing = 18f * d;
-        float dcx = w / 2f;
-        for (int p = 0; p < 2; p++) {
-            Item it = new Item(KIND_DOT, "dot_" + p);
-            it.dotPage = p;
-            it.cx = dcx + (p == 0 ? -dotSpacing / 2f : dotSpacing / 2f);
-            it.cy = dotsY;
-            it.rad = 4f * d;
-            it.l = it.cx - 13f * d;
-            it.r = it.cx + 13f * d;
-            it.t = it.cy - 13f * d;
-            it.b = it.cy + 13f * d;
-            dots.add(it);
-        }
-        if (pageAnim == null && !draggingPage) pageScroll = currentPage * w;
+        float topH = Math.max(1f, topInset + 120f * d);
+        topScrimShader = new LinearGradient(0f, 0f, 0f, topH, 0x99000000, 0x00000000,
+                Shader.TileMode.CLAMP);
+        float botH = Math.max(1f, 230f * d);
+        bottomScrimShader = new LinearGradient(0f, h - botH, 0f, h, 0x00000000, 0x77000000,
+                Shader.TileMode.CLAMP);
+        float maxDim = Math.max(w, h);
+        glowBlue = new RadialGradient(w * 0.18f, h * 0.16f, maxDim * 0.55f,
+                0x55405BFF, 0x00000000, Shader.TileMode.CLAMP);
+        glowOrange = new RadialGradient(w * 0.92f, h * 0.58f, maxDim * 0.50f,
+                0x44FF7A4D, 0x00000000, Shader.TileMode.CLAMP);
+        glowPurple = new RadialGradient(w * 0.55f, h * 0.95f, maxDim * 0.55f,
+                0x337C6BFF, 0x00000000, Shader.TileMode.CLAMP);
     }
 
-    private static void addButton(List<Item> list, String id, String icon, float cx, float cy, float rad) {
-        Item it = new Item(KIND_BTN, id);
+    private static void addButton(List<Item> list, int kind, String id, String icon,
+                                  float cx, float cy, float rad) {
+        Item it = new Item(kind, id);
         it.icon = icon;
         it.cx = cx;
         it.cy = cy;
@@ -453,15 +504,20 @@ final class IosControlCenterView extends View {
     }
 
     private static void addMediaButton(List<Item> list, String id, float cx, float cy, float rad) {
-        Item it = new Item(KIND_MEDIA_BTN, id);
-        it.media = true;
-        it.cx = cx;
-        it.cy = cy;
-        it.rad = rad;
-        it.l = cx - rad;
-        it.r = cx + rad;
-        it.t = cy - rad;
-        it.b = cy + rad;
+        addButton(list, KIND_MEDIA_BTN, id, "", cx, cy, rad);
+    }
+
+    private static void addPill(List<Item> list, String id, String icon,
+                                float l, float t, float r, float b) {
+        Item it = new Item(KIND_PILL, id);
+        it.icon = icon;
+        it.l = l;
+        it.t = t;
+        it.r = r;
+        it.b = b;
+        it.cx = (l + r) / 2f;
+        it.cy = (t + b) / 2f;
+        it.rad = Math.min((r - l) / 2f, (b - t) / 2f);
         list.add(it);
     }
 
@@ -475,6 +531,7 @@ final class IosControlCenterView extends View {
         it.b = b;
         it.cx = (l + r) / 2f;
         it.cy = (t + b) / 2f;
+        it.rad = Math.min((r - l) / 2f, (b - t) / 2f);
         list.add(it);
     }
 
@@ -496,18 +553,32 @@ final class IosControlCenterView extends View {
                 canvas.scale(sc, sc, w / 2f, h / 2f);
             }
             drawBackground(canvas, w, h);
+            drawTopStatus(canvas, w, h);
             int lift = canvas.save();
             if (Math.abs(collapseLift) > 0.5f) canvas.translate(0f, collapseLift);
-            canvas.save();
-            canvas.translate(-pageScroll, 0f);
-            drawPage0(canvas, now);
-            canvas.restore();
-            canvas.save();
-            canvas.translate(w - pageScroll, 0f);
-            drawPage1(canvas, now);
-            canvas.restore();
+            drawMusicCard(canvas, now);
+            for (int i = 0; i < items.size(); i++) {
+                Item it = items.get(i);
+                switch (it.kind) {
+                    case KIND_PILL:
+                        drawPill(canvas, it, now);
+                        break;
+                    case KIND_SLIDER:
+                        drawSlider(canvas, it, now);
+                        break;
+                    case KIND_MEDIA_BTN:
+                        drawMediaButton(canvas, it, now);
+                        break;
+                    case KIND_TOP_BTN:
+                        drawTopButton(canvas, it, now);
+                        break;
+                    case KIND_BTN:
+                    default:
+                        drawRoundButton(canvas, it, now);
+                        break;
+                }
+            }
             canvas.restoreToCount(lift);
-            drawDots(canvas, w, now);
             canvas.restoreToCount(outer);
             if (pulseTarget != null) {
                 if (now - pulseStart <= 170L) postInvalidateOnAnimation();
@@ -519,96 +590,468 @@ final class IosControlCenterView extends View {
     }
 
     private void drawBackground(Canvas canvas, int w, int h) {
-        // 不透明深色底（盖住底下的原生/参考控制中心，避免透出重影），再叠两团很淡的光晕模拟 iOS 壁纸模糊
-        if (bgShader != null) fillPaint.setShader(bgShader);
-        else fillPaint.setShader(null);
+        // 先铺不透明底：即使 backdrop 透明/缺失也盖住底层控制中心
+        fillPaint.setShader(bgShader);
         fillPaint.setColor(COLOR_BG_TOP);
+        fillPaint.setAlpha(255);
         canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+        fillPaint.setShader(null);
+
+        boolean hasBd = false;
         try {
-            fillPaint.setShader(new RadialGradient(w * 0.18f, h * 0.16f, Math.max(w, h) * 0.55f,
-                    0x33405BFF, 0x00000000, Shader.TileMode.CLAMP));
-            canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
-            fillPaint.setShader(new RadialGradient(w * 0.92f, h * 0.58f, Math.max(w, h) * 0.5f,
-                    0x22FF7A4D, 0x00000000, Shader.TileMode.CLAMP));
-            canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
-            fillPaint.setShader(new RadialGradient(w * 0.55f, h * 0.95f, Math.max(w, h) * 0.55f,
-                    0x1A7C6BFF, 0x00000000, Shader.TileMode.CLAMP));
-            canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+            Bitmap bd = backdrop;
+            if (bd != null && !bd.isRecycled() && bd.getWidth() > 0 && bd.getHeight() > 0) {
+                float bw = bd.getWidth(), bh = bd.getHeight();
+                float sc = Math.max(w / bw, h / bh);
+                float sw = w / sc, sh = h / sc;
+                float sl = (bw - sw) / 2f;
+                float st = (bh - sh) / 2f;
+                srcInt.set((int) Math.floor(sl), (int) Math.floor(st),
+                        (int) Math.ceil(sl + sw), (int) Math.ceil(st + sh));
+                if (srcInt.left < 0) srcInt.left = 0;
+                if (srcInt.top < 0) srcInt.top = 0;
+                if (srcInt.right > (int) bw) srcInt.right = (int) bw;
+                if (srcInt.bottom > (int) bh) srcInt.bottom = (int) bh;
+                tmpDst.set(0f, 0f, (float) w, (float) h);
+                bgBitmapPaint.setAlpha(255);
+                canvas.drawBitmap(bd, srcInt, tmpDst, bgBitmapPaint);
+                // 暗化，保证玻璃卡片/白字可读
+                fillPaint.setColor(0x55000000);
+                canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+                fillPaint.setAlpha(255);
+                hasBd = true;
+            }
         } catch (Throwable ignored) {
+            hasBd = false;
+        }
+        if (!hasBd) {
+            // 兜底：深色渐变 + 彩色光晕，模拟壁纸模糊
+            try {
+                if (glowBlue != null) {
+                    fillPaint.setShader(glowBlue);
+                    canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+                }
+                if (glowOrange != null) {
+                    fillPaint.setShader(glowOrange);
+                    canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+                }
+                if (glowPurple != null) {
+                    fillPaint.setShader(glowPurple);
+                    canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+                }
+            } catch (Throwable ignored) {
+            }
+            fillPaint.setShader(null);
+        }
+        // 顶部/底部渐变，让状态栏与底部更沉，玻璃层次更明显
+        if (topScrimShader != null) {
+            fillPaint.setShader(topScrimShader);
+            canvas.drawRect(0f, 0f, (float) w, Math.min(h, topInset + 130f * d), fillPaint);
+        }
+        if (bottomScrimShader != null) {
+            fillPaint.setShader(bottomScrimShader);
+            canvas.drawRect(0f, Math.max(0f, h - 230f * d), (float) w, (float) h, fillPaint);
         }
         fillPaint.setShader(null);
+        fillPaint.setAlpha(255);
     }
 
-    private void drawPage0(Canvas canvas, long now) {
-        drawCard(canvas, cardConn);
-        drawCard(canvas, cardMusic);
-        drawConnectivity(canvas, now);
-        drawMusicCard(canvas, now);
-        for (int i = 0; i < page0.size(); i++) {
-            Item it = page0.get(i);
-            if (it.kind == KIND_SLIDER) drawSlider(canvas, it);
-        }
-        for (int i = 0; i < page0.size(); i++) {
-            Item it = page0.get(i);
-            if (it.kind == KIND_BTN) drawCircleButton(canvas, it, now);
-        }
+    private void drawTopStatus(Canvas canvas, int w, int h) {
+        float right = w - 24f * d;
+        // carrier（右上）
+        String carrier = safeCarrierLabel();
+        textPaint.setTypeface(tfSemi);
+        textPaint.setTextSize(13f * d);
+        textPaint.setColor(COLOR_TEXT);
+        textPaint.setAlpha(255);
+        textPaint.setTextAlign(Paint.Align.RIGHT);
+        float carrierBase = topInset + 14f * d;
+        float carrierMax = Math.max(72f * d, (w - 2f * 24f * d) * 0.52f);
+        String cShow = ellipsize(textPaint, carrier, carrierMax);
+        float cw = textPaint.measureText(cShow);
+        canvas.drawText(cShow, right, carrierBase, textPaint);
+
+        // date（左上）
+        String date = safeDateHeader();
+        textPaint.setTypeface(tfSemi);
+        textPaint.setTextSize(17f * d);
+        textPaint.setColor(COLOR_TEXT);
+        textPaint.setAlpha(255);
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        float dateX = 24f * d;
+        float dateBase = topInset + 20f * d;
+        float dateMax = Math.max(54f * d, right - cw - 14f * d - dateX);
+        canvas.drawText(ellipsize(textPaint, date, dateMax), dateX, dateBase, textPaint);
+
+        // signal / wifi / battery（右对齐 24dp，y≈topInset+34dp）
+        drawTopStatusIcons(canvas, w, topInset + 34f * d);
     }
 
-    private void drawPage1(Canvas canvas, long now) {
-        for (int i = 0; i < page1.size(); i++) {
-            Item it = page1.get(i);
-            if (it.kind == KIND_BTN) drawCircleButton(canvas, it, now);
-        }
-    }
-
-    private void drawCard(Canvas canvas, RectF r) {
-        float radius = 26f * d;
+    private void drawTopStatusIcons(Canvas canvas, int w, float cy) {
+        float right = w - 24f * d;
+        int pct = clampInt(safeBatteryPercent(), 0, 100);
+        boolean charging = safeBatteryCharging();
+        float batW = 27f * d, batH = 13f * d;
+        float nubW = 2f * d, nubH = 5f * d;
+        float shellRight = right - nubW;
+        float shellLeft = shellRight - batW;
         fillPaint.setShader(null);
-        fillPaint.setColor(COLOR_CARD);
+
+        // nub
+        fillPaint.setColor(withAlpha(COLOR_TEXT, 0.92f));
+        tmpRect.set(shellRight + 0.5f * d, cy - nubH / 2f, shellRight + nubW - 0.2f * d, cy + nubH / 2f);
+        canvas.drawRoundRect(tmpRect, 1f * d, 1f * d, fillPaint);
+
+        // shell outline
+        strokePaint.setStrokeWidth(Math.max(1f, 1.3f * d));
+        strokePaint.setColor(withAlpha(COLOR_TEXT, 0.94f));
+        tmpRect.set(shellLeft, cy - batH / 2f, shellRight, cy + batH / 2f);
+        canvas.drawRoundRect(tmpRect, 4f * d, 4f * d, strokePaint);
+
+        // fill
+        if (pct > 0) {
+            float ins = 2.1f * d;
+            float innerL = shellLeft + ins;
+            float innerW = batW - 2f * ins;
+            float fw = innerW * (pct / 100f);
+            if (fw < 1.6f * d) fw = Math.min(innerW, 1.6f * d);
+            fillPaint.setColor(withAlpha(COLOR_TEXT, 0.96f));
+            tmpRect.set(innerL, cy - batH / 2f + ins, innerL + fw, cy + batH / 2f - ins);
+            canvas.drawRoundRect(tmpRect, 2.2f * d, 2.2f * d, fillPaint);
+        }
+
+        // percent text left of battery
+        textPaint.setTypeface(tfSemi);
+        textPaint.setTextSize(11f * d);
+        textPaint.setColor(withAlpha(COLOR_TEXT, 0.96f));
+        textPaint.setTextAlign(Paint.Align.RIGHT);
+        String ps = String.valueOf(pct);
+        float pw = textPaint.measureText(ps);
+        float pctRight = shellLeft - (charging ? 16f * d : 6f * d);
+        float base = cy - (textPaint.ascent() + textPaint.descent()) / 2f;
+        canvas.drawText(ps, pctRight, base, textPaint);
+        if (charging) drawBolt(canvas, shellLeft - 7.5f * d, cy, 9f * d, withAlpha(COLOR_TEXT, 0.96f));
+
+        // wifi icon（connected 亮，否则 0.55 alpha）
+        float wifiSize = 16f * d;
+        float wifiRight = pctRight - pw - 6f * d;
+        boolean wifiConn = safeWifiConnected();
+        float wifiAlpha = wifiConn ? (0.75f + 0.25f * clamp01(safeWifiLevel() / 3f)) : 0.55f;
+        drawIcon(canvas, "wifi", wifiRight - wifiSize / 2f, cy, wifiSize, COLOR_TEXT, wifiAlpha);
+
+        // 4 signal bars
+        float sigRight = wifiRight - wifiSize - 7f * d;
+        float barW = 3f * d, barGap = 2f * d;
+        float totalW = 4f * barW + 3f * barGap;
+        float left = sigRight - totalW;
+        int level = clampInt(safeSignalLevel(), 0, 4);
+        float[] hs = {5f, 8f, 11f, 14f};
+        float bottom = cy + 7f * d;
+        for (int i = 0; i < 4; i++) {
+            float bh = hs[i] * d;
+            float l = left + i * (barW + barGap);
+            fillPaint.setColor(withAlpha(COLOR_TEXT, i < level ? 0.96f : 0.30f));
+            tmpRect.set(l, bottom - bh, l + barW, bottom);
+            canvas.drawRoundRect(tmpRect, 1.4f * d, 1.4f * d, fillPaint);
+        }
+        fillPaint.setAlpha(255);
+    }
+
+    private void drawBolt(Canvas canvas, float cx, float cy, float h, int color) {
+        if (h <= 0f) return;
+        float hw = h * 0.30f;
+        float hh = h * 0.50f;
+        boltPath.reset();
+        boltPath.moveTo(cx + hw * 0.62f, cy - hh);
+        boltPath.lineTo(cx - hw * 0.95f, cy + hh * 0.12f);
+        boltPath.lineTo(cx - hw * 0.05f, cy + hh * 0.12f);
+        boltPath.lineTo(cx - hw * 0.52f, cy + hh);
+        boltPath.lineTo(cx + hw * 1.00f, cy - hh * 0.14f);
+        boltPath.lineTo(cx + hw * 0.12f, cy - hh * 0.14f);
+        boltPath.close();
+        fillPaint.setShader(null);
+        fillPaint.setColor(color);
+        canvas.drawPath(boltPath, fillPaint);
+    }
+
+    private void drawGlassRoundRect(Canvas canvas, RectF r, float radius, int fill, int border) {
+        fillPaint.setShader(null);
+        fillPaint.setColor(fill);
         canvas.drawRoundRect(r, radius, radius, fillPaint);
         strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
-        strokePaint.setColor(COLOR_CARD_BORDER);
+        strokePaint.setColor(border);
         canvas.drawRoundRect(r, radius, radius, strokePaint);
     }
 
-    private void drawConnectivity(Canvas canvas, long now) {
-        // Buttons themselves are drawn by drawPage0 from page0 list.
+    private void drawMusicCard(Canvas canvas, long now) {
+        drawGlassRoundRect(canvas, cardMusic, 28f * d, COLOR_CARD, COLOR_CARD_BORDER);
+
+        boolean avail = safeMediaAvailable();
+        Bitmap art = avail ? safeMediaArtwork() : null;
+        RectF cr = tmpRect;
+        cr.set(coverL, coverT, coverL + coverSize, coverT + coverSize);
+        float crad = 14f * d;
+        boolean drewArt = false;
+        if (art != null && !art.isRecycled() && art.getWidth() > 0 && art.getHeight() > 0) {
+            clipPath.reset();
+            clipPath.addRoundRect(cr, crad, crad, Path.Direction.CW);
+            int s = canvas.save();
+            try {
+                canvas.clipPath(clipPath);
+                float bw = art.getWidth(), bh = art.getHeight();
+                float sc = Math.max(cr.width() / bw, cr.height() / bh);
+                float dw = bw * sc, dh = bh * sc;
+                float dx = cr.left + (cr.width() - dw) / 2f;
+                float dy = cr.top + (cr.height() - dh) / 2f;
+                tmpDst.set(dx, dy, dx + dw, dy + dh);
+                bitmapPaint.setAlpha(255);
+                canvas.drawBitmap(art, null, tmpDst, bitmapPaint);
+                drewArt = true;
+            } finally {
+                canvas.restoreToCount(s);
+            }
+        }
+        if (!drewArt) {
+            fillPaint.setShader(null);
+            fillPaint.setColor(0x2BFFFFFF);
+            canvas.drawRoundRect(cr, crad, crad, fillPaint);
+            strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
+            strokePaint.setColor(0x22FFFFFF);
+            canvas.drawRoundRect(cr, crad, crad, strokePaint);
+            drawIcon(canvas, "music", cr.centerX(), cr.centerY(), coverSize * 0.42f, COLOR_TEXT, 0.72f);
+        }
+
+        String title = safeMediaTitle();
+        if (title.isEmpty()) title = "未在播放";
+        String artist = safeMediaArtist();
+        if (artist.isEmpty()) artist = "未播放";
+        float tx = cr.right + 10f * d;
+        float maxW = Math.max(20f * d, cardMusic.right - 12f * d - tx);
+        float titleBase = coverT + 17f * d;
+        textPaint.setTypeface(tfSemi);
+        textPaint.setTextSize(15f * d);
+        textPaint.setColor(COLOR_TEXT);
+        textPaint.setAlpha(255);
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText(ellipsize(textPaint, title, maxW), tx, titleBase, textPaint);
+        textPaint.setTypeface(tfRegular);
+        textPaint.setTextSize(11f * d);
+        textPaint.setColor(COLOR_TEXT_DIM);
+        canvas.drawText(ellipsize(textPaint, artist, maxW), tx, titleBase + 19f * d, textPaint);
     }
 
-    private void drawCircleButton(Canvas canvas, Item it, long now) {
-        boolean active = isActive(it.id);
+    private void drawTopButton(Canvas canvas, Item it, long now) {
         boolean pressed = it == pressedTarget;
-        float press = (pressed ? pressT : 0f);
-        float scale = 1f - 0.10f * press;
+        float press = pressed ? pressT : 0f;
         float pulse = pulseValue(it, now);
-        scale += 0.045f * pulse;
-        float rad = it.rad * scale;
+        float sc = 1f - 0.10f * press + 0.05f * pulse;
+        float rad = it.rad * sc;
         float cx = it.cx, cy = it.cy;
         fillPaint.setShader(null);
-        // 注意：COLOR_BTN_OFF 自带 alpha(0x33)；不能再 setAlpha(255)，否则未激活圆钮会变成实心白，
-        // 白色图标在白底上就“消失”了（v4.32 截图里的空白圆）。
-        fillPaint.setColor(active ? COLOR_BLUE : COLOR_BTN_OFF);
+        fillPaint.setColor(COLOR_GLASS_DARK);
         canvas.drawCircle(cx, cy, rad, fillPaint);
+        strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
+        strokePaint.setColor(COLOR_GLASS_BORDER);
+        canvas.drawCircle(cx, cy, rad, strokePaint);
         if (press > 0.01f) {
-            fillPaint.setColor(0xFFFFFFFF);
-            fillPaint.setAlpha((int) (48f * press));
+            fillPaint.setColor(withAlpha(COLOR_TEXT, 0.18f * press));
             canvas.drawCircle(cx, cy, rad, fillPaint);
-            fillPaint.setAlpha(255);
         }
         if (pulse > 0.01f) {
             strokePaint.setStrokeWidth(2f * d);
-            strokePaint.setColor(0xFFFFFFFF);
-            strokePaint.setAlpha((int) (110f * pulse));
+            strokePaint.setColor(withAlpha(COLOR_TEXT, 0.42f * pulse));
             canvas.drawCircle(cx, cy, rad + 3f * d, strokePaint);
-            strokePaint.setAlpha(255);
         }
-        float box = it.rad * 1.12f;
+        strokePaint.setStrokeWidth(2.2f * d);
+        strokePaint.setColor(COLOR_TEXT);
+        if ("top_plus".equals(it.id)) {
+            float len = 5.5f * d;
+            canvas.drawLine(cx - len, cy, cx + len, cy, strokePaint);
+            canvas.drawLine(cx, cy - len, cx, cy + len, strokePaint);
+        } else {
+            tmpRect.set(cx - 6.4f * d, cy + 0.5f * d - 6.4f * d,
+                    cx + 6.4f * d, cy + 0.5f * d + 6.4f * d);
+            canvas.drawArc(tmpRect, -55f, 290f, false, strokePaint);
+            canvas.drawLine(cx, cy - 8.6f * d, cx, cy + 1.0f * d, strokePaint);
+        }
+    }
+
+    private void drawPill(Canvas canvas, Item it, long now) {
+        boolean pressed = it == pressedTarget;
+        float press = pressed ? pressT : 0f;
+        float pulse = pulseValue(it, now);
+        float sc = 1f - 0.018f * press + 0.012f * pulse;
+        float cx = it.cx, cy = it.cy;
+        float l = cx + (it.l - cx) * sc;
+        float r = cx + (it.r - cx) * sc;
+        float t = cy + (it.t - cy) * sc;
+        float b = cy + (it.b - cy) * sc;
+        float radius = 24f * d;
+
+        String iconName;
+        String title;
+        String sub;
+        int accent;
+        boolean on;
+        if ("pill_cellular".equals(it.id)) {
+            on = safeMobileDataOn();
+            iconName = "cellular";
+            accent = on ? ACCENT_GREEN : ACCENT_GRAY;
+            title = stripHd(safeCarrierLabelRaw());
+            if (title.isEmpty()) title = "蜂窝网络";
+            sub = on ? "已开启" : "已关闭";
+        } else if ("pill_wifi".equals(it.id)) {
+            on = safeWifiOn();
+            iconName = "wifi";
+            accent = on ? ACCENT_BLUE : ACCENT_GRAY;
+            title = "WLAN";
+            String wn = safeWifiName();
+            if (!wn.isEmpty()) {
+                sub = wn;
+            } else if (!on) {
+                sub = "已关闭";
+            } else {
+                sub = safeWifiConnected() ? "已开启" : "未连接";
+            }
+        } else {
+            on = safeBluetoothOn();
+            iconName = "bluetooth";
+            accent = on ? ACCENT_BLUE : ACCENT_GRAY;
+            String bn = safeBluetoothName();
+            title = bn.isEmpty() ? "蓝牙" : bn;
+            sub = !on ? "已关闭" : (safeBluetoothConnected() ? "已连接" : "已开启");
+        }
+
+        // 淡色光晕
+        tmpRect.set(it.l - 2.5f * d, it.t - 2.5f * d, it.r + 2.5f * d, it.b + 2.5f * d);
+        fillPaint.setShader(null);
+        fillPaint.setColor(withAlpha(on ? accent : COLOR_TEXT, on ? 0.16f : 0.07f));
+        canvas.drawRoundRect(tmpRect, radius + 2.5f * d, radius + 2.5f * d, fillPaint);
+
+        // 胶囊主体
+        tmpRect.set(l, t, r, b);
+        fillPaint.setColor(COLOR_PILL);
+        canvas.drawRoundRect(tmpRect, radius, radius, fillPaint);
+        if (on) {
+            fillPaint.setColor(withAlpha(accent, 0.12f));
+            canvas.drawRoundRect(tmpRect, radius, radius, fillPaint);
+        }
+        if (press > 0.01f) {
+            fillPaint.setColor(withAlpha(COLOR_TEXT, 0.16f * press));
+            canvas.drawRoundRect(tmpRect, radius, radius, fillPaint);
+        }
+        strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
+        strokePaint.setColor(COLOR_PILL_BORDER);
+        canvas.drawRoundRect(tmpRect, radius, radius, strokePaint);
+        if (pulse > 0.01f) {
+            strokePaint.setStrokeWidth(2f * d);
+            strokePaint.setColor(withAlpha(COLOR_TEXT, 0.45f * pulse));
+            tmpRect.set(it.l - 3f * d, it.t - 3f * d, it.r + 3f * d, it.b + 3f * d);
+            canvas.drawRoundRect(tmpRect, radius + 3f * d, radius + 3f * d, strokePaint);
+        }
+
+        // icon 26dp
+        float iconBox = 26f * d;
+        float iconCx = it.l + 14f * d + iconBox / 2f;
+        drawIcon(canvas, iconName, iconCx, it.cy, iconBox, accent, on ? 1f : 0.9f);
+
+        // texts
+        float tx = iconCx + iconBox / 2f + 10f * d;
+        float maxW = Math.max(24f * d, it.r - 12f * d - tx);
+        textPaint.setTypeface(tfSemi);
+        textPaint.setTextSize(14f * d);
+        textPaint.setColor(COLOR_TEXT);
+        textPaint.setAlpha(255);
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText(ellipsize(textPaint, title, maxW), tx, it.cy - 2f * d, textPaint);
+        textPaint.setTypeface(tfRegular);
+        textPaint.setTextSize(11f * d);
+        textPaint.setColor(COLOR_TEXT_DIM);
+        canvas.drawText(ellipsize(textPaint, sub, maxW), tx, it.cy + 12.5f * d, textPaint);
+    }
+
+    private void drawRoundButton(Canvas canvas, Item it, long now) {
+        boolean active = isActive(it.id);
+        int accent = activeColor(it.id);
+        boolean colored = active && accent != 0;
+        boolean pressed = it == pressedTarget;
+        float press = pressed ? pressT : 0f;
+        float pulse = pulseValue(it, now);
+        float scale = 1f - 0.10f * press + 0.04f * pulse;
+        float rad = it.rad * scale;
+        float cx = it.cx, cy = it.cy;
+        fillPaint.setShader(null);
+
+        if (colored) {
+            // 同色柔光
+            fillPaint.setColor(withAlpha(accent, 0.20f + 0.10f * pulse));
+            canvas.drawCircle(cx, cy, rad + 3.5f * d, fillPaint);
+            fillPaint.setColor(withAlpha(accent, 0.64f));
+            canvas.drawCircle(cx, cy, rad, fillPaint);
+            strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
+            strokePaint.setColor(withAlpha(COLOR_TEXT, 0.30f));
+            canvas.drawCircle(cx, cy, rad, strokePaint);
+        } else {
+            fillPaint.setColor(COLOR_GLASS_DARK);
+            canvas.drawCircle(cx, cy, rad, fillPaint);
+            strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
+            strokePaint.setColor(COLOR_GLASS_BORDER);
+            canvas.drawCircle(cx, cy, rad, strokePaint);
+        }
+        if (press > 0.01f) {
+            fillPaint.setColor(withAlpha(COLOR_TEXT, (colored ? 0.16f : 0.18f) * press));
+            canvas.drawCircle(cx, cy, rad, fillPaint);
+        }
+        if (pulse > 0.01f) {
+            strokePaint.setStrokeWidth(2f * d);
+            strokePaint.setColor(withAlpha(COLOR_TEXT, 0.42f * pulse));
+            canvas.drawCircle(cx, cy, rad + 3f * d, strokePaint);
+        }
+        float box = rad * 0.92f;
+        if (box > 28f * d) box = 28f * d;
         drawIcon(canvas, it.icon, cx, cy, box, COLOR_TEXT, 1f);
     }
 
-    private void drawSlider(Canvas canvas, Item it) {
-        float r = (it.r - it.l) / 2f;
-        float rad = Math.min(r, (it.b - it.t) / 2f);
+    private void drawMediaButton(Canvas canvas, Item it, long now) {
+        boolean avail = safeMediaAvailable();
+        boolean pressed = it == pressedTarget;
+        float press = pressed ? pressT : 0f;
+        float pulse = pulseValue(it, now);
+        float scale = 1f - 0.08f * press + 0.04f * pulse;
+        float rad = it.rad * scale;
+        float cx = it.cx, cy = it.cy;
+        float bodyAlpha = avail ? 1f : 0.45f;
+
+        fillPaint.setShader(null);
+        fillPaint.setColor(withAlpha(COLOR_TEXT, 0.12f * bodyAlpha));
+        canvas.drawCircle(cx, cy, rad, fillPaint);
+        if (press > 0.01f && avail) {
+            fillPaint.setColor(withAlpha(COLOR_TEXT, 0.18f * press));
+            canvas.drawCircle(cx, cy, rad, fillPaint);
+        }
+        strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
+        strokePaint.setColor(withAlpha(COLOR_TEXT, 0.14f * bodyAlpha));
+        canvas.drawCircle(cx, cy, rad, strokePaint);
+        if (pulse > 0.01f && avail) {
+            strokePaint.setStrokeWidth(2f * d);
+            strokePaint.setColor(withAlpha(COLOR_TEXT, 0.42f * pulse));
+            canvas.drawCircle(cx, cy, rad + 3f * d, strokePaint);
+        }
+        String icon;
+        float box;
+        if ("media_play".equals(it.id)) {
+            icon = safeMediaPlaying() ? "pause" : "play";
+            box = 22f * d;
+        } else {
+            icon = "media_prev".equals(it.id) ? "backward" : "forward";
+            box = 20f * d;
+        }
+        drawIcon(canvas, icon, cx, cy, box, COLOR_TEXT, avail ? 1f : 0.45f);
+    }
+
+    private void drawSlider(Canvas canvas, Item it, long now) {
+        boolean active = it == sliderTarget && sliderDragging;
+        float rad = (it.r - it.l) / 2f;
         tmpRect.set(it.l, it.t, it.r, it.b);
         fillPaint.setShader(null);
         fillPaint.setColor(COLOR_TRACK);
@@ -616,155 +1059,66 @@ final class IosControlCenterView extends View {
         int val = displaySliderValue(it.id);
         float frac = clamp01(val / 100f);
         float top = it.b - (it.b - it.t) * frac;
-        // fill clipped by the capsule
+
         clipPath.reset();
         clipPath.addRoundRect(tmpRect, rad, rad, Path.Direction.CW);
         int s = canvas.save();
-        canvas.clipPath(clipPath);
-        fillPaint.setColor(COLOR_FILL);
-        canvas.drawRect(it.l, top, it.r, it.b, fillPaint);
-        canvas.restoreToCount(s);
-        // bottom icon: dark when filled behind it, white on dark track
-        float iconBox = Math.min(26f * d, (it.r - it.l) * 0.46f);
-        float icy = it.b - Math.max(22f * d, iconBox * 0.85f);
-        boolean dark = frac > 0.20f;
-        drawIcon(canvas, it.icon, it.cx, icy, iconBox, dark ? COLOR_DARK_ICON : COLOR_TEXT,
-                dark ? 0.88f : 0.92f);
-    }
-
-    private void drawMusicCard(Canvas canvas, long now) {
-        boolean avail = safeMediaAvailable();
-        Bitmap art = avail ? safeMediaArtwork() : null;
-        RectF cr = tmpRect;
-        cr.set(coverL, coverT, coverL + coverSize, coverT + coverSize);
-        float crad = 16f * d;
-        if (art != null && !art.isRecycled()) {
-            clipPath.reset();
-            clipPath.addRoundRect(cr, crad, crad, Path.Direction.CW);
-            int s = canvas.save();
+        try {
             canvas.clipPath(clipPath);
-            try {
-                float bw = art.getWidth(), bh = art.getHeight();
-                if (bw > 0 && bh > 0) {
-                    float sc = Math.max(cr.width() / bw, cr.height() / bh);
-                    float dw = bw * sc, dh = bh * sc;
-                    float dx = cr.left + (cr.width() - dw) / 2f;
-                    float dy = cr.top + (cr.height() - dh) / 2f;
-                    tmpDst.set(dx, dy, dx + dw, dy + dh);
-                    canvas.drawBitmap(art, null, tmpDst, bitmapPaint);
-                }
-            } finally {
-                canvas.restoreToCount(s);
+            fillPaint.setColor(withAlpha(0xFFFFFFFF, active ? 0.42f : 0.35f));
+            canvas.drawRect(it.l, top, it.r, it.b, fillPaint);
+            if (frac > 0.02f) {
+                // 填充顶边的玻璃高光
+                fillPaint.setColor(withAlpha(0xFFFFFFFF, 0.42f));
+                canvas.drawRect(it.l, top, it.r, top + 1.2f * d, fillPaint);
             }
-        } else {
-            fillPaint.setShader(null);
-            fillPaint.setColor(0x22FFFFFF);
-            canvas.drawRoundRect(cr, crad, crad, fillPaint);
-            drawIcon(canvas, "music", cr.centerX(), cr.centerY(), coverSize * 0.42f,
-                    COLOR_TEXT, 0.72f);
+        } finally {
+            canvas.restoreToCount(s);
         }
-        // title + artist
-        float tx = cr.right + 10f * d;
-        float maxW = Math.max(24f * d, cardMusic.right - 12f * d - tx);
-        String title = safeMediaTitle();
-        if (!avail) title = "未在播放";
-        else if (title == null || title.trim().isEmpty()) title = "未知歌曲";
-        String artist = avail ? safeMediaArtist() : "";
-        if (artist == null) artist = "";
-        textPaint.setTypeface(tfSemi);
-        textPaint.setTextSize(14.5f * d);
-        textPaint.setColor(COLOR_TEXT);
-        textPaint.setAlpha(255);
-        float titleY = cardMusic.top + Math.min(coverSize * 0.52f, 32f * d);
-        canvas.drawText(ellipsize(textPaint, title, maxW), tx, titleY, textPaint);
-        textPaint.setTypeface(tfRegular);
-        textPaint.setTextSize(12.5f * d);
-        textPaint.setColor(COLOR_TEXT_DIM);
-        textPaint.setAlpha(avail ? 255 : 130);
-        float artistY = titleY + 19f * d;
-        if (!artist.isEmpty()) {
-            canvas.drawText(ellipsize(textPaint, artist, maxW), tx, artistY, textPaint);
-        }
-        // media transport buttons
-        float iconAlpha = avail ? 1f : 0.35f;
-        for (int i = 0; i < page0.size(); i++) {
-            Item it = page0.get(i);
-            if (it.kind != KIND_MEDIA_BTN) continue;
-            float press = (it == pressedTarget ? pressT : 0f);
-            if (press > 0.01f) {
-                fillPaint.setShader(null);
-                fillPaint.setColor(0xFFFFFFFF);
-                fillPaint.setAlpha((int) (40f * press));
-                canvas.drawCircle(it.cx, it.cy, it.rad * 1.25f, fillPaint);
-                fillPaint.setAlpha(255);
-            }
-            String icon;
-            float box;
-            if ("media_play".equals(it.id)) {
-                icon = safeMediaPlaying() ? "pause" : "play";
-                box = it.rad * 1.5f;
-            } else {
-                icon = "media_prev".equals(it.id) ? "backward" : "forward";
-                box = it.rad * 1.25f;
-            }
-            float scale = 1f - 0.12f * press;
-            drawIcon(canvas, icon, it.cx, it.cy, box * scale, COLOR_TEXT, iconAlpha);
-        }
+        strokePaint.setStrokeWidth(Math.max(1f, 1f * d));
+        strokePaint.setColor(withAlpha(0xFFFFFFFF, active ? 0.42f : 0.22f));
+        canvas.drawRoundRect(tmpRect, rad, rad, strokePaint);
+
+        float iconBox = 24f * d;
+        float icy = it.b - Math.max(22f * d, iconBox * 0.90f + 10f * d);
+        int iconColor = "volume".equals(it.id) ? 0xFF5AC8FA : COLOR_TEXT;
+        drawIcon(canvas, it.icon, it.cx, icy, iconBox, iconColor, active ? 1f : 0.94f);
     }
 
-    private void drawDots(Canvas canvas, int w, long now) {
-        int active = currentPage;
-        if (w > 0) {
-            float p = pageScroll / w;
-            if (p < 0f) p = 0f;
-            if (p > 1f) p = 1f;
-            active = Math.round(p);
-        }
-        for (int i = 0; i < dots.size(); i++) {
-            Item it = dots.get(i);
-            boolean on = it.dotPage == active;
-            float press = (it == pressedTarget ? pressT : 0f);
-            float pulse = pulseValue(it, now);
-            float r = it.rad * (1f + 0.12f * pulse + 0.10f * press);
-            fillPaint.setShader(null);
-            fillPaint.setColor(0xFFFFFFFF);
-            fillPaint.setAlpha(on ? 240 : 92);
-            canvas.drawCircle(it.cx, it.cy, r, fillPaint);
-            fillPaint.setAlpha(255);
-        }
-    }
-
-    private float pulseValue(Item it, long now) {
-        if (it == null || it != pulseTarget) return 0f;
-        float t = (now - pulseStart) / 150f;
-        if (t < 0f) return 0f;
-        if (t >= 1f) return 0f;
-        return t < 0.35f ? (t / 0.35f) : ((1f - t) / 0.65f);
-    }
+    // ------------------------------------------------------------------ icon / paint helpers
 
     private void drawIcon(Canvas canvas, String name, float cx, float cy, float box,
                           int color, float alpha) {
         if (box <= 0.1f || alpha <= 0.01f) return;
         Bitmap bm = icon(name);
         if (bm == null || bm.isRecycled()) {
-            // last-resort vector fallback: small rounded dot, never crash / blank screen
             fillPaint.setShader(null);
-            fillPaint.setColor(color);
-            fillPaint.setAlpha((int) (255f * clamp01(alpha)));
+            fillPaint.setColor(withAlpha(color, clamp01(alpha)));
             canvas.drawCircle(cx, cy, Math.max(2f * d, box * 0.18f), fillPaint);
-            fillPaint.setAlpha(255);
             return;
         }
         float bw = bm.getWidth(), bh = bm.getHeight();
-        if (bw <= 0 || bh <= 0) return;
+        if (bw <= 0f || bh <= 0f) return;
         float sc = Math.min(box / bw, box / bh);
         float dw = bw * sc, dh = bh * sc;
-        iconPaint.setColorFilter(color == COLOR_TEXT ? filterWhite : filterDark);
+        iconPaint.setColorFilter(filterFor(color));
         iconPaint.setAlpha((int) (255f * clamp01(alpha)));
         tmpDst.set(cx - dw / 2f, cy - dh / 2f, cx + dw / 2f, cy + dh / 2f);
         canvas.drawBitmap(bm, null, tmpDst, iconPaint);
         iconPaint.setAlpha(255);
         iconPaint.setColorFilter(null);
+    }
+
+    private PorterDuffColorFilter filterFor(int color) {
+        if (color == COLOR_TEXT) return filterWhite;
+        if (color == COLOR_DARK_ICON) return filterDark;
+        Integer key = color;
+        PorterDuffColorFilter f = tintFilters.get(key);
+        if (f == null) {
+            f = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+            tintFilters.put(key, f);
+        }
+        return f;
     }
 
     private Bitmap icon(String name) {
@@ -784,6 +1138,11 @@ final class IosControlCenterView extends View {
         }
         iconMissing.add(name);
         return null;
+    }
+
+    private static int withAlpha(int color, float alpha) {
+        int a = (int) (clamp01(alpha) * 255f + 0.5f);
+        return (color & 0x00FFFFFF) | (a << 24);
     }
 
     private static String ellipsize(Paint p, String text, float maxW) {
@@ -807,17 +1166,30 @@ final class IosControlCenterView extends View {
     private boolean isActive(String id) {
         if (id == null) return false;
         switch (id) {
-            case "airplane": return safeAirplaneOn();
-            case "cellular": return safeMobileDataOn();
-            case "wifi": return safeWifiOn();
-            case "bluetooth": return safeBluetoothOn();
-            case "rotation": return safeRotationLocked();
             case "silent": return safeRingerMode() != 2;
-            case "moon": return safeDndOn();
-            case "lowpower": return safeLowPowerOn();
+            case "rotation": return safeRotationLocked();
+            case "autobrightness": return safeAutoBrightness();
             case "flashlight": return safeFlashlightOn();
+            case "airplane": return safeAirplaneOn();
+            case "lowpower": return safeLowPowerOn();
+            case "moon": return safeDndOn();
             case "hotspot": return safeHotspotOn();
             default: return false;
+        }
+    }
+
+    private int activeColor(String id) {
+        if (id == null) return 0;
+        switch (id) {
+            case "silent": return ACCENT_RED;
+            case "rotation": return ACCENT_ORANGE;
+            case "autobrightness": return ACCENT_YELLOW;
+            case "flashlight": return ACCENT_YELLOW;
+            case "airplane": return ACCENT_ORANGE;
+            case "lowpower": return ACCENT_YELLOW;
+            case "moon": return ACCENT_PURPLE;
+            case "hotspot": return ACCENT_GREEN;
+            default: return 0;
         }
     }
 
@@ -826,22 +1198,134 @@ final class IosControlCenterView extends View {
     }
 
     private boolean safeWifiOn() { try { return cc != null && cc.wifiOn(); } catch (Throwable t) { return false; } }
-    private boolean safeAirplaneOn() { try { return cc != null && cc.airplaneOn(); } catch (Throwable t) { return false; } }
+    private boolean safeWifiConnected() { try { return cc != null && cc.wifiConnected(); } catch (Throwable t) { return false; } }
+    private String safeWifiName() {
+        try {
+            String s = cc != null ? cc.wifiName() : "";
+            return clean(s);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
     private boolean safeMobileDataOn() { try { return cc != null && cc.mobileDataOn(); } catch (Throwable t) { return false; } }
+    private boolean safeAirplaneOn() { try { return cc != null && cc.airplaneOn(); } catch (Throwable t) { return false; } }
     private boolean safeBluetoothOn() { try { return cc != null && cc.bluetoothOn(); } catch (Throwable t) { return false; } }
+    private boolean safeBluetoothConnected() { try { return cc != null && cc.bluetoothConnected(); } catch (Throwable t) { return false; } }
+    private String safeBluetoothName() {
+        try {
+            String s = cc != null ? cc.bluetoothName() : "";
+            return clean(s);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
     private boolean safeHotspotOn() { try { return cc != null && cc.hotspotOn(); } catch (Throwable t) { return false; } }
     private boolean safeDndOn() { try { return cc != null && cc.dndOn(); } catch (Throwable t) { return false; } }
     private int safeRingerMode() { try { return cc != null ? cc.ringerMode() : 2; } catch (Throwable t) { return 2; } }
     private boolean safeRotationLocked() { try { return cc != null && cc.rotationLocked(); } catch (Throwable t) { return false; } }
     private boolean safeLowPowerOn() { try { return cc != null && cc.lowPowerOn(); } catch (Throwable t) { return false; } }
     private boolean safeFlashlightOn() { try { return cc != null && cc.flashlightOn(); } catch (Throwable t) { return false; } }
+    private boolean safeAutoBrightness() { try { return cc != null && cc.autoBrightness(); } catch (Throwable t) { return false; } }
     private boolean safeMediaAvailable() { try { return cc != null && cc.mediaAvailable(); } catch (Throwable t) { return false; } }
     private boolean safeMediaPlaying() { try { return cc != null && cc.mediaPlaying(); } catch (Throwable t) { return false; } }
-    private String safeMediaTitle() { try { return cc != null ? cc.mediaTitle() : ""; } catch (Throwable t) { return ""; } }
-    private String safeMediaArtist() { try { return cc != null ? cc.mediaArtist() : ""; } catch (Throwable t) { return ""; } }
-    private Bitmap safeMediaArtwork() { try { return cc != null ? cc.mediaArtwork() : null; } catch (Throwable t) { return null; } }
-    private int safeBrightness() { try { return cc != null ? clampInt(cc.brightness(), 0, 100) : 50; } catch (Throwable t) { return 50; } }
-    private int safeVolume() { try { return cc != null ? clampInt(cc.volume(), 0, 100) : 50; } catch (Throwable t) { return 50; } }
+    private String safeMediaTitle() { try { return clean(cc != null ? cc.mediaTitle() : ""); } catch (Throwable t) { return ""; } }
+    private String safeMediaArtist() { try { return clean(cc != null ? cc.mediaArtist() : ""); } catch (Throwable t) { return ""; } }
+    private Bitmap safeMediaArtwork() {
+        try {
+            Bitmap b = cc != null ? cc.mediaArtwork() : null;
+            if (b != null && (b.isRecycled() || b.getWidth() <= 0 || b.getHeight() <= 0)) return null;
+            return b;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+    private String safeDateHeader() {
+        String s = "";
+        try {
+            s = clean(cc != null ? cc.dateHeader() : "");
+        } catch (Throwable t) {
+            s = "";
+        }
+        if (!s.isEmpty()) return s;
+        // IosCC 未实现时的兜底：只给公历 MM/dd 周X（农历由 IosCC.dateHeader() 提供）；按天缓存避免每帧分配
+        try {
+            Calendar cal = Calendar.getInstance();
+            int mo = cal.get(Calendar.MONTH) + 1;
+            int day = cal.get(Calendar.DAY_OF_MONTH);
+            int key = cal.get(Calendar.YEAR) * 10000 + mo * 100 + day;
+            if (key != fallbackDateKey) {
+                String[] wd = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+                fallbackDate = String.format(Locale.US, "%02d/%02d %s",
+                        mo, day, wd[cal.get(Calendar.DAY_OF_WEEK) - 1]);
+                fallbackDateKey = key;
+            }
+            return fallbackDate == null ? "" : fallbackDate;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+    private String safeCarrierLabel() {
+        String s = "";
+        try {
+            s = clean(cc != null ? cc.carrierLabel() : "");
+        } catch (Throwable t) {
+            s = "";
+        }
+        return s.isEmpty() ? "蜂窝网络" : s;
+    }
+    private String safeCarrierLabelRaw() {
+        try {
+            return clean(cc != null ? cc.carrierLabel() : "");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+    private int safeBatteryPercent() {
+        try {
+            return clampInt(cc != null ? cc.batteryPercent() : 100, 0, 100);
+        } catch (Throwable t) {
+            return 100;
+        }
+    }
+    private boolean safeBatteryCharging() {
+        try {
+            return cc != null && cc.batteryCharging();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+    private int safeSignalLevel() {
+        try {
+            return clampInt(cc != null ? cc.signalLevel() : 4, 0, 4);
+        } catch (Throwable t) {
+            return 4;
+        }
+    }
+    private int safeWifiLevel() {
+        try {
+            return clampInt(cc != null ? cc.wifiLevel() : 3, 0, 3);
+        } catch (Throwable t) {
+            return 3;
+        }
+    }
+
+    private static String stripHd(String s) {
+        String t = clean(s);
+        while (true) {
+            t = t.trim();
+            if (t.length() >= 2 && t.regionMatches(true, t.length() - 2, "HD", 0, 2)) {
+                t = t.substring(0, t.length() - 2).trim();
+                continue;
+            }
+            return t;
+        }
+    }
+
+    private static String clean(String s) {
+        if (s == null) return "";
+        String t = s.replace('\n', ' ').replace('\r', ' ').trim();
+        return t;
+    }
 
     private int displaySliderValue(String id) {
         long now = SystemClock.uptimeMillis();
@@ -859,22 +1343,20 @@ final class IosControlCenterView extends View {
         return 0;
     }
 
+    private int safeBrightness() { try { return cc != null ? clampInt(cc.brightness(), 0, 100) : 50; } catch (Throwable t) { return 50; } }
+    private int safeVolume() { try { return cc != null ? clampInt(cc.volume(), 0, 100) : 50; } catch (Throwable t) { return 50; } }
+
     // ------------------------------------------------------------------ touch
 
     private Item hitTest(float x, float y) {
-        for (int i = 0; i < dots.size(); i++) {
-            Item it = dots.get(i);
-            if (x >= it.l && x <= it.r && y >= it.t && y <= it.b) return it;
-        }
-        if (pageAnimating || draggingPage) return null;
-        int w = getWidth();
-        if (w <= 0 || Math.abs(pageScroll - currentPage * w) > 1.5f) return null;
-        List<Item> list = currentPage == 0 ? page0 : page1;
-        for (int i = list.size() - 1; i >= 0; i--) {
-            Item it = list.get(i);
+        for (int i = items.size() - 1; i >= 0; i--) {
+            Item it = items.get(i);
             if (it.kind == KIND_SLIDER) {
                 float ex = 5f * d;
                 if (x >= it.l - ex && x <= it.r + ex && y >= it.t && y <= it.b) return it;
+            } else if (it.kind == KIND_PILL) {
+                float ex = 2f * d;
+                if (x >= it.l - ex && x <= it.r + ex && y >= it.t - ex && y <= it.b + ex) return it;
             } else {
                 float rr = it.rad + (it.kind == KIND_MEDIA_BTN ? 2f * d : 7f * d);
                 float dx = x - it.cx, dy = y - it.cy;
@@ -914,7 +1396,6 @@ final class IosControlCenterView extends View {
             pressedTarget = null;
             sliderDragging = false;
             sliderTarget = null;
-            draggingPage = false;
             collapsing = false;
             collapseLift = 0f;
             return true;
@@ -930,32 +1411,24 @@ final class IosControlCenterView extends View {
             float x = event.getX(), y = event.getY();
             downX = lastX = x;
             downY = lastY = y;
-            lastMoveAt = now;
-            velX = 0f;
             gestureMoved = false;
             collapsing = false;
-            draggingPage = false;
             collapseLift = 0f;
             pressedTarget = null;
             pulseTarget = null;
-            if (!shown) return true;
             try {
                 android.view.ViewParent p = getParent();
                 if (p != null) p.requestDisallowInterceptTouchEvent(true);
             } catch (Throwable ignored) {
             }
             Item hit = hitTest(x, y);
-            if (hit != null && hit.kind == KIND_DOT) {
-                pressedTarget = hit;
-                startPressAnim(1f);
-            } else if (hit != null && hit.kind == KIND_SLIDER) {
+            if (hit != null && hit.kind == KIND_SLIDER) {
                 sliderTarget = hit;
                 sliderDragging = true;
                 sliderValue = sliderValueFromY(hit, y);
                 lastSliderSendAt = 0L;
                 sendSlider(true);
-            } else if (hit != null && (hit.kind == KIND_BTN || hit.kind == KIND_MEDIA_BTN)
-                    && !isItemDisabled(hit)) {
+            } else if (hit != null && !isItemDisabled(hit)) {
                 pressedTarget = hit;
                 startPressAnim(1f);
             }
@@ -963,7 +1436,7 @@ final class IosControlCenterView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            return true; // single-pointer interactions only
+            return true;
         }
         int idx = event.findPointerIndex(activePointerId);
         if (idx < 0 && activePointerId != -1) return true;
@@ -976,26 +1449,19 @@ final class IosControlCenterView extends View {
                 sendSlider(false);
                 lastX = x;
                 lastY = y;
-                lastMoveAt = now;
                 invalidate();
                 return true;
             }
+            float dx = x - downX, dy = y - downY;
             if (pressedTarget != null) {
-                float dx = x - downX, dy = y - downY;
                 if (dx * dx + dy * dy > touchSlop * touchSlop) {
                     pressedTarget = null;
                     startPressAnim(0f);
                     gestureMoved = true;
                 }
             }
-            float dx = x - downX, dy = y - downY;
-            float dt = now - lastMoveAt;
-            if (dt > 0f) {
-                float vx = (x - lastX) / dt;
-                velX = 0.65f * velX + 0.35f * vx;
-            }
             if (pressedTarget == null) {
-                if (!collapsing && !draggingPage && dy < -36f * d && -dy > 1.2f * Math.abs(dx)) {
+                if (!collapsing && dy < -SWIPE_CLOSE_DP * d && -dy > SWIPE_CLOSE_RATIO * Math.abs(dx)) {
                     collapsing = true;
                     gestureMoved = true;
                     collapseLift = Math.max(-46f * d, dy * 0.20f);
@@ -1005,35 +1471,15 @@ final class IosControlCenterView extends View {
                         logErr("collapse " + t);
                     }
                     invalidate();
-                } else if (!collapsing) {
-                    if (!draggingPage && Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.08f) {
-                        draggingPage = true;
-                        gestureMoved = true;
-                        startPageScroll = currentPage * (float) getWidth();
-                    }
-                    if (draggingPage) {
-                        float w = Math.max(1, getWidth());
-                        float raw = startPageScroll - dx;
-                        if (raw < 0f) raw = raw * 0.42f;
-                        else if (raw > w) raw = w + (raw - w) * 0.42f;
-                        float min = -HORIZONTAL_SWIPE_RATIO * w;
-                        float max = w + HORIZONTAL_SWIPE_RATIO * w;
-                        if (raw < min) raw = min;
-                        if (raw > max) raw = max;
-                        pageScroll = raw;
-                        collapseLift = 0f;
-                        invalidate();
-                    } else if (gestureMoved) {
-                        invalidate();
-                    }
-                } else {
+                } else if (collapsing) {
                     collapseLift = Math.max(-46f * d, dy * 0.20f);
+                    invalidate();
+                } else if (gestureMoved) {
                     invalidate();
                 }
             }
             lastX = x;
             lastY = y;
-            lastMoveAt = now;
             return true;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -1055,23 +1501,6 @@ final class IosControlCenterView extends View {
                 sliderDragging = false;
                 sliderTarget = null;
                 invalidate();
-            } else if (draggingPage) {
-                draggingPage = false;
-                int w = Math.max(1, getWidth());
-                if (cancel) {
-                    animatePageTo(currentPage);
-                } else {
-                    // pageScroll 0=第0页, W=第1页：向左滑(dx<0)→pageScroll 增大→下一页
-                    float off = pageScroll - currentPage * (float) w;
-                    float fling = 0.35f * d;
-                    int target = currentPage;
-                    if (off > w * 0.20f || velX < -fling) {
-                        if (currentPage < 1) target = currentPage + 1;
-                    } else if (off < -w * 0.20f || velX > fling) {
-                        if (currentPage > 0) target = currentPage - 1;
-                    }
-                    animatePageTo(target);
-                }
             } else if (collapsing) {
                 collapsing = false;
                 collapseLift = 0f;
@@ -1103,33 +1532,30 @@ final class IosControlCenterView extends View {
 
     private void trigger(Item it) {
         if (it == null) return;
-        if (it.kind == KIND_DOT) {
-            if (!pageAnimating && it.dotPage != currentPage) animatePageTo(it.dotPage);
-            return;
-        }
         if (isItemDisabled(it)) return;
         try {
             if (cc == null) return;
             switch (it.id) {
-                case "airplane": cc.toggleAirplane(); break;
-                case "cellular": cc.toggleMobileData(); break;
-                case "wifi": cc.toggleWifi(); break;
-                case "bluetooth": cc.toggleBluetooth(); break;
-                case "rotation": cc.toggleRotationLock(); break;
-                case "silent": cc.toggleRinger(); break;
-                case "moon": cc.toggleDnd(); break;
-                case "lowpower": cc.toggleLowPower(); break;
-                case "flashlight": cc.toggleFlashlight(); break;
-                case "timer": cc.openTimer(); break;
-                case "calculator": cc.openCalculator(); break;
-                case "camera": cc.openCamera(); break;
-                case "record": cc.openRecorder(); break;
-                case "hotspot": cc.toggleHotspot(); break;
-                case "mirroring": cc.toggleScreenMirroring(); break;
-                case "settings": cc.openVosSettings(); break;
+                case "top_plus": cc.openVosSettings(); break;
+                case "top_power": cc.showPowerMenu(); break;
+                case "pill_cellular": cc.toggleMobileData(); break;
+                case "pill_wifi": cc.toggleWifi(); break;
+                case "pill_bluetooth": cc.toggleBluetooth(); break;
                 case "media_prev": cc.mediaPrevious(); break;
                 case "media_play": cc.mediaPlayPause(); break;
                 case "media_next": cc.mediaNext(); break;
+                case "record": cc.openRecorder(); break;
+                case "silent": cc.toggleRinger(); break;
+                case "rotation": cc.toggleRotationLock(); break;
+                case "autobrightness": cc.toggleAutoBrightness(); break;
+                case "flashlight": cc.toggleFlashlight(); break;
+                case "airplane": cc.toggleAirplane(); break;
+                case "lowpower": cc.toggleLowPower(); break;
+                case "mirroring": cc.toggleScreenMirroring(); break;
+                case "moon": cc.toggleDnd(); break;
+                case "hotspot": cc.toggleHotspot(); break;
+                case "calculator": cc.openCalculator(); break;
+                case "camera": cc.openCamera(); break;
                 default: break;
             }
         } catch (Throwable t) {
@@ -1200,49 +1626,12 @@ final class IosControlCenterView extends View {
         }
     }
 
-    private void animatePageTo(int target) {
-        target = Math.max(0, Math.min(1, target));
-        ValueAnimator old = pageAnim;
-        pageAnim = null;
-        cancelAnim(old);
-        int w = Math.max(1, getWidth());
-        final int targetPage = target;
-        final float targetPx = targetPage * (float) w;
-        pageAnimating = true;
-        draggingPage = false;
-        ValueAnimator a = ValueAnimator.ofFloat(pageScroll, targetPx);
-        a.setDuration(240L);
-        try {
-            a.setInterpolator(new PathInterpolator(0.25f, 0.1f, 0.25f, 1f));
-        } catch (Throwable ignored) {
-        }
-        a.addUpdateListener(anim -> {
-            try {
-                pageScroll = (Float) anim.getAnimatedValue();
-                postInvalidateOnAnimation();
-            } catch (Throwable ignored) {
-            }
-        });
-        a.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator anim) {
-                if (pageAnim == anim) {
-                    pageAnim = null;
-                    pageAnimating = false;
-                    currentPage = targetPage;
-                    pageScroll = targetPx;
-                    postInvalidateOnAnimation();
-                }
-            }
-        });
-        pageAnim = a;
-        try {
-            a.start();
-        } catch (Throwable t) {
-            pageAnimating = false;
-            currentPage = targetPage;
-            pageScroll = targetPx;
-            invalidate();
-        }
+    private float pulseValue(Item it, long now) {
+        if (it == null || it != pulseTarget) return 0f;
+        float t = (now - pulseStart) / 150f;
+        if (t < 0f) return 0f;
+        if (t >= 1f) return 0f;
+        return t < 0.35f ? (t / 0.35f) : ((1f - t) / 0.65f);
     }
 
     private static void cancelAnim(ValueAnimator a) {

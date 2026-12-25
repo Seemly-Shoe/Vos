@@ -149,7 +149,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.33"
+private const val VERSION = "v4.34"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -271,7 +271,6 @@ private fun DetailHost(detail: Detail, onBack: () -> Unit) {
             onRestart = {},
             onOpenProfile = {},
             onOpenApps = { appsOpen = true },
-            onOpenEditor = { editorOpen = true },
             onResult = { _, _ -> },
         )
     }
@@ -1217,7 +1216,7 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
         FeatureEntry("状态栏", "总开关、时钟、电池字重与额外图标", CouiIcons.Filled.Battery, Detail.StatusBar),
         FeatureEntry(
             "控制中心",
-            "仿 iOS 全屏控制中心、经典三页与工具栏/七合一定制",
+            "仿 iOS 全屏控制中心与状态栏联动",
             ImageVector.vectorResource(R.drawable.ic_set_12_sliders),
             Detail.ControlCenter,
         ),
@@ -1263,110 +1262,36 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
     }
 }
 
-// ---------- 控制中心（对接参考控制中心） ----------
+// ---------- 控制中心（统一仿 iOS 控制中心） ----------
 
 /**
- * 控制中心设置页：本地 SharedPreferences("settings") 管 5 个开关 + 七合一磁贴开关 + 控制中心样式 + 七合一编辑入口。
+ * 控制中心设置页：本地 SharedPreferences("settings") 只保留总开关 qs_custom_v2。
  *
- * 参考控制中心类（合并进主 classes.dex 的 com.doubao.hidecelltype.*）经 CcSettingsProvider
- * （authority com.vos.iosbar.controlcenter.set）读取本应用本地 SharedPreferences("settings")，
- * 所以这里直接读写同一份本地偏好（不走 Remote/config 组）。
- * 默认值按参考：qs_custom_v2=true、qs_toolbar=true、ios_interaction=true、music_card_custom=false；
- * qs_seven_on（七合一磁贴开关）默认 true；cc_style 默认 "ios"（仿 iOS 控制中心），"classic" 为经典三页。
+ * 控制中心已统一为仿 iOS 全屏面板；旧的经典三页开关/七合一入口不再暴露。
+ * 旧键（qs_toolbar / ios_interaction / music_card_custom / qs_seven_order / qs_seven_disc_colors /
+ * qs_seven_on / cc_style）仍保留在本地偏好与 CcSettingsProvider 中，供旧代码/兼容读取。
  */
 @Composable
-private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean, onOpenEditor: () -> Unit) {
+private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var custom by remember { mutableStateOf(prefs.getBoolean("qs_custom_v2", true)) }
-    var style by remember { mutableStateOf(if (prefs.getString("cc_style", "ios") == "classic") "classic" else "ios") }
-    var toolbar by remember { mutableStateOf(prefs.getBoolean("qs_toolbar", true)) }
-    var sevenOn by remember { mutableStateOf(prefs.getBoolean("qs_seven_on", true)) }
-    var ios by remember { mutableStateOf(prefs.getBoolean("ios_interaction", true)) }
-    var music by remember { mutableStateOf(prefs.getBoolean("music_card_custom", false)) }
-    val classicStyle = style == "classic"
 
     Group(colors = colors) {
         SwitchRow(
             "控制中心定制",
-            "总开关；关闭后控制中心恢复系统默认",
+            "仿 iOS 全屏控制中心；关闭后恢复系统默认控制中心（仍显示仿 iOS 状态栏）",
             custom,
             ready,
         ) { v ->
             prefs.edit().putBoolean("qs_custom_v2", v).apply()
             custom = v
         }
-        Divider()
-        PickerRow(
-            title = "控制中心样式",
-            summary = "仿 iOS 全屏控制中心 / 经典三页（原生 QS + 音乐卡片 + 七合一）；切换后重新下拉控制中心生效",
-            valueText = if (classicStyle) "经典三页" else "仿 iOS 控制中心",
-            items = listOf(
-                CouiMenuItem(value = "ios", text = "仿 iOS 控制中心", selected = !classicStyle),
-                CouiMenuItem(value = "classic", text = "经典三页", selected = classicStyle),
-            ),
-            enabled = ready,
-        ) { v ->
-            prefs.edit().putString("cc_style", v).apply()
-            style = v
-        }
-    }
-
-    Group(
-        title = if (classicStyle) "经典三页设置（当前生效）" else "经典三页设置（仅经典样式生效）",
-        colors = colors,
-    ) {
-        SwitchRow(
-            "右侧工具栏",
-            "点右侧图标在控制中心、音乐卡片和七合一之间切换",
-            toolbar,
-            ready,
-        ) { v ->
-            prefs.edit().putBoolean("qs_toolbar", v).apply()
-            toolbar = v
-        }
-        Divider()
-        SwitchRow(
-            "七合一磁贴",
-            "用七合一 2×2 圆盘替换控制中心的连接组磁贴；关闭后恢复系统磁贴",
-            sevenOn,
-            ready && custom,
-        ) { v ->
-            prefs.edit().putBoolean("qs_seven_on", v).apply()
-            sevenOn = v
-        }
-        Divider()
-        SwitchRow(
-            "iOS 互动效果",
-            "按压高光与跟手形变，覆盖磁贴、音乐卡片与七合一二级页",
-            ios,
-            ready,
-        ) { v ->
-            prefs.edit().putBoolean("ios_interaction", v).apply()
-            ios = v
-        }
-        Divider()
-        SwitchRow(
-            "音乐卡片定制",
-            "关闭后音乐卡片与二级页面恢复官方默认",
-            music,
-            ready,
-        ) { v ->
-            prefs.edit().putBoolean("music_card_custom", v).apply()
-            music = v
-        }
-        Divider()
-        LinkRow(
-            title = "七合一编辑",
-            summary = "选择磁贴、排列顺序与图标颜色",
-            enabled = ready,
-            onClick = onOpenEditor,
-        )
     }
 
     Footer(
-        text = "默认「仿 iOS 控制中心」：全屏仿 iOS 面板。经典三页设置（右侧工具栏、七合一磁贴、iOS 互动效果、音乐卡片定制、七合一编辑）仅经典三页样式生效，可先改好再切换。"
-            + "「控制中心定制」是总开关：关闭后恢复系统控制中心；切换样式后重新下拉控制中心生效。",
+        text = "控制中心统一为仿 iOS 面板；关闭「控制中心定制」后恢复系统默认控制中心，仍显示仿 iOS 状态栏。"
+            + "状态栏、原子岛与其它设置在对应页面调整。",
         color = colors.summary,
     )
 }
@@ -1897,7 +1822,6 @@ private fun DetailPage(
     onRestart: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenApps: () -> Unit,
-    onOpenEditor: () -> Unit,
     onResult: (String, String) -> Unit,
 ) {
     val dark = CouiTheme.isDark
@@ -1942,7 +1866,7 @@ private fun DetailPage(
         if (!ready && detail != Detail.Licenses) NotConnectedCard(colors)
             when (detail) {
                 Detail.StatusBar -> StatusDetail(colors, ready)
-                Detail.ControlCenter -> ControlCenterDetail(colors, ready, onOpenEditor)
+                Detail.ControlCenter -> ControlCenterDetail(colors, ready)
                 Detail.Island -> IslandDetail(colors, ready)
                 Detail.Lyrics -> LyricsDetail(colors, ready)
                 Detail.NotifyIsland -> NotifyDetail(colors, ready, onOpenApps)
