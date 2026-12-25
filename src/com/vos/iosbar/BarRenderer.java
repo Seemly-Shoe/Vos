@@ -126,6 +126,24 @@ public final class BarRenderer {
 
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+        // v4.37 时钟右侧图标布局（sb_side_icons；默认 false → 完全旧输出）。键只在总开关打开时读取。
+        boolean sideOn = Conf.flag("sb_side_icons", false);
+        boolean sideDnd = false, sideAlarm = false, sideBt = false, sideNet = false;
+        boolean sideLoc = false, sideVpn = false;
+        float sideGap = 6f * u, sideSpacing = 4f * u, sideScale = 1f, sideY = 0f;
+        if (sideOn) {
+            sideDnd = Conf.flag("sb_side_dnd", true);
+            sideAlarm = Conf.flag("sb_side_alarm", true);
+            sideBt = Conf.flag("sb_side_bt", true);
+            sideNet = Conf.flag("sb_side_net", false);
+            sideLoc = Conf.flag("sb_side_location", false);
+            sideVpn = Conf.flag("sb_side_vpn", false);
+            sideGap = Conf.number("sb_side_gap", 6, 0, 24) * u;
+            sideSpacing = Conf.number("sb_side_spacing", 4, 0, 16) * u;
+            sideScale = Conf.number("sb_side_scale", 100, 60, 130) / 100f;
+            sideY = Conf.number("sb_side_y", 0, -8, 8) * u;
+        }
+
         if (s.bgMode == 1) {
             p.setShader(new LinearGradient(0, 0, 0, s.barH,
                     0x52000000, 0x00000000, Shader.TileMode.CLAMP));
@@ -224,7 +242,8 @@ public final class BarRenderer {
             if (timeA > 4) {
             p.setAlpha(timeA);
             c.drawText(leftText, drawX, cy - (p.ascent() + p.descent()) / 2f, p);
-            if (st.locationActive && Conf.flag("sys_location", true)) {
+            if (st.locationActive && Conf.flag("sys_location", true) && !(sideOn && sideLoc)
+                    && !s.ios26Header) {
                 float ah = 6.3f * u; // 12.6pt arrow
                 float arrowCx = drawX + timeW + 4f * u + ah;
                 RectF loc = new RectF(arrowCx - ah, cy - ah,
@@ -430,8 +449,30 @@ public final class BarRenderer {
         // 岛展开时隐藏静音/振动/闹钟/耳机/旋转/勿扰/VPN 等小图标（sb_island_hide_icons，默认关；
         // 不影响信号/WiFi/5G，现有 sb_island_hide_signal 独立保留）。
         boolean hideIcons = Conf.flag("sb_island_hide_icons", false) && s.avoid != null;
+        // v4.37：side 选中的位从右侧 mask 排除（避免重复）；sb_side_* 关闭时保留原 sys_* 行为。
+        // 蓝牙位 2 仅在蓝牙音频（headsetBt）被侧边接管时排除；有线耳机仍留在右侧，不丢图标。
+        int iconMask = s.sysIconMask;
+        if (sideOn) {
+            if (sideDnd) iconMask &= ~16;
+            if (sideAlarm) iconMask &= ~4;
+            if (sideVpn) iconMask &= ~32;
+            if (sideBt && st.headsetBt) iconMask &= ~2;
+        }
+        float statusLeft = iconRight;
         if (!hideIcons) {
-            drawStatusIcons(c, iconRight, rcy, u, fg, st, s.sysIconMask, s.avoid);
+            statusLeft = drawStatusIcons(c, iconRight, rcy, u, fg, st, iconMask, s.avoid);
+        }
+        // v4.37 时钟右侧图标组：时间/日期结束 x + gap；从左到右 勿扰→闹钟→蓝牙→网速→定位→VPN；
+        // 不越过右侧图标区（statusLeft），岛遮挡/空间不足时截断；默认 sideOn=false 不执行。
+        if (sideOn && !s.rightOnly && s.timeAlpha > 0.05f) {
+            boolean leftArrow = st.locationActive && Conf.flag("sys_location", true)
+                    && !(sideOn && sideLoc) && !s.ios26Header;
+            float arrowW = 0f;
+            if (leftArrow && !avoided(drawRect, s)) arrowW = (4f + 12.6f) * u;
+            float sideStart = drawX + timeW + arrowW + sideGap;
+            drawSideIcons(c, p, tf, fg, u, cy + sideY, sideStart, statusLeft, s, st,
+                    sideDnd, sideAlarm, sideBt, sideNet, sideLoc, sideVpn,
+                    sideSpacing, sideScale);
         }
         }
     }
@@ -492,7 +533,8 @@ public final class BarRenderer {
         return s.avoid != null && RectF.intersects(r, s.avoid);
     }
 
-    private static void drawStatusIcons(Canvas c, float right, float cy, float u,
+    /** 画右侧小图标；返回最左图标再往左的间距边界（用于 v4.37 侧边组不越界）。 */
+    private static float drawStatusIcons(Canvas c, float right, float cy, float u,
                                         int fg, StatusState st, int mask, RectF avoid) {
         // Same top/bottom as the 14.48pt battery and 14.4pt Wi-Fi; widths
         // follow each glyph's aspect ratio so nothing looks squashed.
@@ -540,6 +582,7 @@ public final class BarRenderer {
         if ((mask & 32) != 0 && st.vpn) {
             right = statusIcon(c, StatusAssets.VPN, right, size, gap, cy, fg, avoid);
         }
+        return right;
     }
 
     private static float statusIcon(Canvas c, String name, float right, float size,
@@ -554,6 +597,102 @@ public final class BarRenderer {
             StatusAssets.draw(c, name, box, fg);
         }
         return left - gap;
+    }
+
+    // ------------------------------------------------------------------ v4.37 side icons (after clock/date)
+
+    private static boolean sideHideAll(BarStyle s) {
+        return Conf.flag("sb_island_hide_icons", false) && s.avoid != null;
+    }
+
+    private static float sideIcon(Canvas c, String name, float x, float limitX, float cy,
+                                  float h, float spacing, int fg, BarStyle s) {
+        float w = h * StatusAssets.aspect(name);
+        if (w < h * 0.45f) w = h * 0.45f;
+        float right = x + w;
+        if (right > limitX + 0.01f) return Float.NaN;
+        RectF box = new RectF(x, cy - h / 2f, right, cy + h / 2f);
+        if (s.avoid != null && RectF.intersects(box, s.avoid)) return Float.NaN;
+        StatusAssets.draw(c, name, box, fg);
+        return right + spacing;
+    }
+
+    private static void drawSideIcons(Canvas c, Paint p, Typeface tf, int fg, float u,
+                                      float cy, float startX, float limitX, BarStyle s,
+                                      StatusState st,
+                                      boolean useDnd, boolean useAlarm, boolean useBt,
+                                      boolean useNet, boolean useLoc, boolean useVpn,
+                                      float spacing, float scale) {
+        if (startX >= limitX - 0.5f) return;
+        if (sideHideAll(s)) return; // 岛展开隐藏小图标开启时整组隐藏
+        float x = startX;
+        float h = 14.4f * u * scale;
+
+        // 1) 勿扰
+        if (useDnd && st.dnd) {
+            x = sideIcon(c, StatusAssets.DND, x, limitX, cy, h, spacing, fg, s);
+            if (Float.isNaN(x)) return;
+        }
+        // 2) 闹钟
+        if (useAlarm && st.alarm) {
+            x = sideIcon(c, StatusAssets.ALARM, x, limitX, cy, h, spacing, fg, s);
+            if (Float.isNaN(x)) return;
+        }
+        // 3) 蓝牙（开启或连接时显示；有耳机电量用 bt_XX，否则 bt）
+        if (useBt && (st.btOn || st.btConnected)) {
+            String btn = StatusAssets.BT;
+            if (st.headsetBt) {
+                int b = st.headsetBattery;
+                if (b >= 0 && b <= 100) {
+                    int lv = clamp(b, 5, 100);
+                    int q = Math.max(5, Math.min(100, Math.round(lv / 5f) * 5));
+                    btn = String.format(Locale.US, "bt_%02d", q);
+                }
+            }
+            x = sideIcon(c, btn, x, limitX, cy, h, spacing, fg, s);
+            if (Float.isNaN(x)) return;
+        }
+        // 4) 网速文字（约 10.5u semibold；0 时显示 0K/s）
+        if (useNet) {
+            String txt = st.netSpeed == null || st.netSpeed.isEmpty() ? "0K/s" : st.netSpeed;
+            p.setTypeface(tf);
+            p.setTextSize(10.5f * u * scale);
+            p.setTextScaleX(1f);
+            p.setColor(fg);
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setAlpha(255);
+            p.clearShadowLayer();
+            float tw = p.measureText(txt);
+            float right = x + tw;
+            if (right > limitX + 0.01f) return;
+            float vh = 6.0f * u * scale;
+            RectF box = new RectF(x, cy - vh, right, cy + vh);
+            if (s.avoid != null && RectF.intersects(box, s.avoid)) return;
+            float base = cy - (p.ascent() + p.descent()) / 2f;
+            c.drawText(txt, x, base, p);
+            x = right + spacing;
+            if (x >= limitX - 0.5f) return;
+        }
+        // 5) 定位箭头（复用 LocationAssets / 自绘箭头；启用 side_location 时已抑制左侧原箭头）
+        if (useLoc && st.locationActive) {
+            float ah = 6.3f * u * scale;
+            float right = x + 2f * ah;
+            if (right > limitX + 0.01f) return;
+            RectF box = new RectF(x, cy - ah, right, cy + ah);
+            if (s.avoid != null && RectF.intersects(box, s.avoid)) return;
+            if (!LocationAssets.draw(c, box, fg)) {
+                p.setColor(fg);
+                p.setAlpha(255);
+                p.clearShadowLayer();
+                drawLocation(c, x + ah, cy, u * scale, p);
+            }
+            x = right + spacing;
+            if (x >= limitX - 0.5f) return;
+        }
+        // 6) VPN
+        if (useVpn && st.vpn) {
+            sideIcon(c, StatusAssets.VPN, x, limitX, cy, h, spacing, fg, s);
+        }
     }
 
     /** Filled iOS location arrow, pointing north-east. */

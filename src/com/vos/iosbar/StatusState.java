@@ -21,6 +21,9 @@ public final class StatusState {
     public boolean wifi = false;
     public boolean hotspot = false;        // v4.35 个人热点开启（WifiManager/tether/属性多级探测）
     public boolean locationActive = false; // 有应用正在使用定位时显示 iOS 定位箭头
+    public boolean btOn = false;           // v4.37 蓝牙适配器开启（侧边蓝牙图标用）
+    public boolean btConnected = false;    // v4.37 蓝牙有设备连接（音频/GATT 等）
+    public String netSpeed = "";           // v4.37 实时网速文字，如 "0K/s"/"128K/s"/"1.2M/s"；未开启时 ""
     public int wifiLevel = 3;            // 1..3，按真实 RSSI 映射
     public int wifiRssi = -100;
     public boolean airplane = false;
@@ -45,6 +48,9 @@ public final class StatusState {
         wifi = o.wifi;
         hotspot = o.hotspot;
         locationActive = o.locationActive;
+        btOn = o.btOn;
+        btConnected = o.btConnected;
+        netSpeed = o.netSpeed;
         wifiLevel = o.wifiLevel;
         wifiRssi = o.wifiRssi;
         airplane = o.airplane;

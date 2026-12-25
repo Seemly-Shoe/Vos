@@ -16,6 +16,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.TrafficStats;
 import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -78,6 +79,12 @@ public final class StatusCollector {
             "persist.vendor.hotspot.enabled", "persist.sys.softap.enabled"
     };
     private boolean hsErrLogged;
+
+    // v4.37 侧边图标：网速采样 / 蓝牙探测一次性错误日志
+    private long lastNetBytes = -1L;
+    private long lastNetAt = 0L;
+    private boolean sideNetErrLogged;
+    private boolean sideBtErrLogged;
 
     public StatusCollector(Context c, StatusState st, Runnable onChange) {
         this.c = c.getApplicationContext();
@@ -203,6 +210,9 @@ public final class StatusCollector {
         if (!started) return;
         started = false;
         st.hotspot = false;
+        st.netSpeed = "";
+        lastNetBytes = -1L;
+        lastNetAt = 0L;
         if (receiver != null) {
             try { c.unregisterReceiver(receiver); } catch (Throwable ignored) {}
             receiver = null;
@@ -243,6 +253,7 @@ public final class StatusCollector {
         readAirplane();
         readNetwork();
         readSystemIcons();
+        readNetSpeed();
         rebuildSims();
     }
 
@@ -662,6 +673,62 @@ public final class StatusCollector {
             if (l.startsWith("ap") || l.startsWith("softap") || l.contains("softap")) return true;
         }
         return false;
+    }
+
+    // ------------------------------------------------------------------ v4.37 net speed (side icon)
+
+    /** 网速文字：只在 sb_side_icons && sb_side_net 同时开启时用 TrafficStats 总量差分；约 1s 更新一次。 */
+    private void readNetSpeed() {
+        try {
+            boolean on = Conf.flag("sb_side_icons", false) && Conf.flag("sb_side_net", false);
+            if (!on) {
+                lastNetBytes = -1L;
+                lastNetAt = 0L;
+                if (!st.netSpeed.isEmpty()) st.netSpeed = "";
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            long rx = TrafficStats.getTotalRxBytes();
+            long tx = TrafficStats.getTotalTxBytes();
+            if (rx < 0 || tx < 0) {
+                lastNetBytes = -1L;
+                lastNetAt = 0L;
+                st.netSpeed = "0K/s";
+                return;
+            }
+            long bytes = rx + tx;
+            if (lastNetBytes < 0 || now <= lastNetAt) {
+                lastNetBytes = bytes;
+                lastNetAt = now;
+                if (st.netSpeed.isEmpty()) st.netSpeed = "0K/s";
+                return;
+            }
+            long dt = now - lastNetAt;
+            if (dt < 500L) return; // 刷新过密（如刚显示补刷）不重算，避免抖动/尖峰
+            long delta = bytes - lastNetBytes;
+            lastNetBytes = bytes;
+            lastNetAt = now;
+            if (delta < 0) delta = 0;
+            double bps = delta * 1000.0 / dt;
+            st.netSpeed = formatNetSpeed(bps);
+        } catch (Throwable t) {
+            if (!sideNetErrLogged) {
+                sideNetErrLogged = true;
+                try {
+                    IslandGlass.always("side net probe err " + shortEx(t));
+                } catch (Throwable ignored) {
+                }
+            }
+            lastNetBytes = -1L;
+            lastNetAt = 0L;
+            st.netSpeed = "0K/s";
+        }
+    }
+
+    private static String formatNetSpeed(double bps) {
+        if (bps < 1024.0) return "0K/s";
+        if (bps < 1024.0 * 1024.0) return Math.round(bps / 1024.0) + "K/s";
+        return String.format(Locale.US, "%.1fM/s", bps / (1024.0 * 1024.0));
     }
 
     private void readBattery(Intent i) {
@@ -1445,6 +1512,18 @@ public final class StatusCollector {
         g.note = note;
         st.headsetBt = g.headsetBt;
         st.headsetBattery = g.level;
+        // v4.37 侧边蓝牙图标状态：适配器开启 或 有任意已连接设备（音频/GATT 等）；权限/读取失败回退 false + 仅一次日志。
+        st.btOn = g.btOn;
+        st.btConnected = audio || g.btAudioOut || btAudioOut
+                || !g.a2dp.isEmpty() || !g.sco.isEmpty() || !g.leAudio.isEmpty()
+                || !g.hearing.isEmpty() || !g.gatt.isEmpty();
+        if (!sideBtErrLogged && (g.adapterNull || g.xtra.indexOf("!=") >= 0)) {
+            sideBtErrLogged = true;
+            try {
+                IslandGlass.always("side bt probe fallback " + (g.adapterNull ? "nobt" : g.xtra));
+            } catch (Throwable ignored) {
+            }
+        }
         try {
             btDiag(g);
         } catch (Throwable ignored) {

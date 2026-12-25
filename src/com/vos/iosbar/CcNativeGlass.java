@@ -3,6 +3,7 @@ package com.vos.iosbar;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -11,6 +12,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
@@ -69,6 +71,9 @@ final class CcNativeGlass {
     private static final int STROKE_UNAVAILABLE = 0x33FFFFFF;
     private static final int SLIDER_PROGRESS = 0xF2FFFFFF;
     private static final int SLIDER_TRACK = 0x33FFFFFF;
+    private static final int STYLE_WHITE = 0;
+    private static final int STYLE_CLEAR = 1;
+    private static final int STYLE_SOFT = 2;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<>();
@@ -88,6 +93,9 @@ final class CcNativeGlass {
     private static volatile boolean loggedTile;
     private static volatile boolean loggedGroup;
     private static volatile boolean loggedSlider;
+    private static volatile int lastStyle = -1;
+    private static volatile int lastRadius = -1;
+    private static volatile boolean lastHideLabels;
 
     private static final class Orig {
         boolean captured;
@@ -105,6 +113,24 @@ final class CcNativeGlass {
         boolean sliderCaptured;
         int sliderProgress;
         int sliderBg;
+        ViewOutlineProvider outlineProvider;
+        boolean outlineCaptured;
+        boolean clipToOutline;
+    }
+
+    private static final class RoundOutlineProvider extends ViewOutlineProvider {
+        private final float radiusPx;
+
+        RoundOutlineProvider(float radiusPx) {
+            this.radiusPx = radiusPx;
+        }
+
+        @Override public void getOutline(View view, Outline outline) {
+            try {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private CcNativeGlass() {}
@@ -192,9 +218,14 @@ final class CcNativeGlass {
         }
         installed = true;
         lastEnabled = enabled();
+        lastStyle = style();
+        lastRadius = radius();
+        lastHideLabels = hideLabels();
         subscribeConf();
         log("install=ok tile=" + (tileOk ? 1 : 0) + " slider=" + (sliderOk ? 1 : 0)
-                + " enabled=" + lastEnabled + " cl=" + hostCl.getClass().getSimpleName()
+                + " enabled=" + lastEnabled + " style=" + lastStyle + " r=" + lastRadius
+                + " labels=" + (lastHideLabels ? "hide" : "show")
+                + " cl=" + hostCl.getClass().getSimpleName()
                 + (last == null ? "" : " note=" + last.getClass().getSimpleName()));
         return "ok";
     }
@@ -223,17 +254,58 @@ final class CcNativeGlass {
         }
     }
 
+    private static int style() {
+        try {
+            return Conf.number("cc_glass_style", STYLE_WHITE, STYLE_WHITE, STYLE_SOFT);
+        } catch (Throwable t) {
+            return STYLE_WHITE;
+        }
+    }
+
+    private static int radius() {
+        try {
+            return Conf.number("cc_glass_radius", 22, 16, 30);
+        } catch (Throwable t) {
+            return 22;
+        }
+    }
+
+    private static boolean hideLabels() {
+        try {
+            return Conf.flag("cc_glass_hide_labels", false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static void onConfMaybeChanged() {
         try {
             boolean now = enabled();
-            if (now == lastEnabled) return;
+            int st = style();
+            int rad = radius();
+            boolean hide = hideLabels();
+            boolean enabledChanged = now != lastEnabled;
+            boolean lookChanged = st != lastStyle || rad != lastRadius || hide != lastHideLabels;
+            if (!enabledChanged && !lookChanged) return;
+            boolean wasEnabled = lastEnabled;
             lastEnabled = now;
-            if (now) {
-                reapplyAll();
-                log("flag on -> reapply tracked=" + trackedCount());
-            } else {
+            lastStyle = st;
+            lastRadius = rad;
+            lastHideLabels = hide;
+            if (lookChanged) {
+                log("style=" + st + " r=" + rad + " labels=" + (hide ? "hide" : "show")
+                        + (now ? "" : " (off)") + " tracked=" + trackedCount());
+            }
+            if (!now) {
                 int n = restoreAll();
-                log("flag off -> restore n=" + n + " tracked=" + trackedCount());
+                if (enabledChanged) {
+                    log("flag off -> restore n=" + n + " tracked=" + trackedCount());
+                }
+            } else {
+                reapplyAll();
+                if (enabledChanged && !wasEnabled) {
+                    log("flag on -> reapply tracked=" + trackedCount());
+                }
             }
         } catch (Throwable t) {
             logRate("flag-err", "flag change err " + t);
@@ -248,7 +320,12 @@ final class CcNativeGlass {
                 watchdogScheduled = false;
                 try {
                     if (trackedCount() <= 0) return;
-                    if (enabled() != lastEnabled) onConfMaybeChanged();
+                    if (enabled() != lastEnabled
+                            || style() != lastStyle
+                            || radius() != lastRadius
+                            || hideLabels() != lastHideLabels) {
+                        onConfMaybeChanged();
+                    }
                     if (trackedCount() > 0) scheduleWatchdog();
                 } catch (Throwable ignored) {
                 }
@@ -387,38 +464,16 @@ final class CcNativeGlass {
     private static void applyStandard(View v, String cn, boolean night, int state) {
         Orig o = origFor(v);
         if (!o.captured) captureTileOrig(v, o);
+        int st = style();
+        int rad = radius();
+        boolean hide = hideLabels();
         boolean active = state == 2;
         boolean unavailable = state == 0;
-        int top;
-        int stroke;
-        int fg;
-        float labelAlpha;
-        float iconAlpha;
-        if (active) {
-            top = CARD_ACTIVE;
-            stroke = STROKE_ACTIVE;
-            fg = 0xFFFFFFFF;
-            labelAlpha = 0.88f;
-            iconAlpha = 1f;
-        } else if (unavailable) {
-            top = night ? CARD_UNAVAILABLE : 0x4DFFFFFF;
-            stroke = night ? STROKE_UNAVAILABLE : 0x33000000;
-            fg = night ? 0x99FFFFFF : 0x99111111;
-            labelAlpha = 0.42f;
-            iconAlpha = 0.5f;
-        } else {
-            top = night ? CARD_INACTIVE : CARD_INACTIVE_LIGHT;
-            stroke = night ? STROKE_NORMAL : STROKE_LIGHT;
-            fg = night ? 0xFFFFFFFF : 0xFF111111;
-            labelAlpha = 0.72f;
-            iconAlpha = 1f;
-        }
-        GradientDrawable card = new GradientDrawable();
-        card.setShape(GradientDrawable.RECTANGLE);
-        card.setCornerRadius(dp(v, 22f));
-        card.setColor(top);
-        card.setStroke(Math.max(1, Math.round(dp(v, 1f))), stroke);
-        v.setBackground(card);
+        int fg = fgColor(night, state);
+        float labelAlpha = labelAlpha(st, state);
+        float iconAlpha = unavailable ? 0.5f : 1f;
+        v.setBackground(makeCard(v, night, state, st, rad));
+        applyRoundOutline(v, o, rad);
 
         View bgView = (View) getField(v, "bgView");
         View iconFrame = (View) getField(v, "iconFrame");
@@ -433,43 +488,142 @@ final class CcNativeGlass {
         }
         if (labelView != null) {
             labelView.setTextColor(fg);
-            boolean hide = false;
-            try {
-                hide = Conf.flag("cc_glass_hide_labels", false);
-            } catch (Throwable ignored) {
-            }
             labelView.setAlpha(hide ? 0f : labelAlpha);
         }
         APPLIED.add(v);
         if (!loggedTile) {
             loggedTile = true;
             log("first apply tile cls=" + cn + " night=" + night + " state=" + state
-                    + " tracked=" + trackedCount());
+                    + " style=" + st + " r=" + rad + " tracked=" + trackedCount());
         }
     }
 
     private static void applyGroup(View v, String cn, boolean night, int state) {
         // 组内已有标准子磁贴：由子磁贴各自铺卡片，组根不再叠一层，避免双重背景。
         if (hasStandardDescendant(v)) return;
+        int st = style();
+        int rad = radius();
         Orig o = origFor(v);
         if (!o.captured) {
             o.rootBg = v.getBackground();
             o.rootBgCaptured = true;
+            captureOutline(v, o);
             o.captured = true;
         }
-        boolean active = state == 2;
-        GradientDrawable card = new GradientDrawable();
-        card.setShape(GradientDrawable.RECTANGLE);
-        card.setCornerRadius(dp(v, 22f));
-        card.setColor(active ? CARD_ACTIVE : (night ? CARD_INACTIVE : CARD_INACTIVE_LIGHT));
-        card.setStroke(Math.max(1, Math.round(dp(v, 1f))),
-                active ? STROKE_ACTIVE : (night ? STROKE_NORMAL : STROKE_LIGHT));
-        v.setBackground(card);
+        v.setBackground(makeCard(v, night, state, st, rad));
+        applyRoundOutline(v, o, rad);
         APPLIED.add(v);
         if (!loggedGroup) {
             loggedGroup = true;
             log("first apply group cls=" + cn + " night=" + night + " state=" + state
-                    + " tracked=" + trackedCount());
+                    + " style=" + st + " r=" + rad + " tracked=" + trackedCount());
+        }
+    }
+
+    /** 三种材质：0 玻璃白（保持原样）、1 清透磨砂、2 柔光玻璃；按明暗/状态给卡片。 */
+    private static GradientDrawable makeCard(View v, boolean night, int state, int st, int rad) {
+        boolean active = state == 2;
+        boolean unavailable = state == 0;
+        int top;
+        int bottom;
+        int stroke;
+        boolean gradient = false;
+        if (st == STYLE_CLEAR) {
+            gradient = true;
+            if (active) {
+                top = 0xEB0A84FF;
+                bottom = 0xDE0A84FF;
+                stroke = 0x99FFFFFF;
+            } else if (unavailable) {
+                top = night ? 0x16FFFFFF : 0x5CFFFFFF;
+                bottom = night ? 0x0EFFFFFF : 0x42FFFFFF;
+                stroke = night ? 0x40FFFFFF : 0x33000000;
+            } else if (night) {
+                top = 0x30FFFFFF;
+                bottom = 0x1CFFFFFF;
+                stroke = 0x99FFFFFF;
+            } else {
+                top = 0x73FFFFFF;
+                bottom = 0x59FFFFFF;
+                stroke = 0xD9FFFFFF;
+            }
+        } else if (st == STYLE_SOFT) {
+            gradient = true;
+            if (active) {
+                top = 0xE30A84FF;
+                bottom = 0xCF0A84FF;
+                stroke = 0x66FFFFFF;
+            } else if (unavailable) {
+                top = night ? 0x24FFFFFF : 0x66FFFFFF;
+                bottom = night ? 0x16FFFFFF : 0x40FFFFFF;
+                stroke = night ? 0x2EFFFFFF : 0x33000000;
+            } else if (night) {
+                top = 0x46FFFFFF;
+                bottom = 0x34FFFFFF;
+                stroke = 0x40FFFFFF;
+            } else {
+                top = 0xA6FFFFFF;
+                bottom = 0x7AFFFFFF;
+                stroke = 0x99FFFFFF;
+            }
+        } else {
+            // 默认样式：保持 v4.36 观感
+            if (active) {
+                top = CARD_ACTIVE;
+                bottom = CARD_ACTIVE;
+                stroke = STROKE_ACTIVE;
+            } else if (unavailable) {
+                top = night ? CARD_UNAVAILABLE : 0x4DFFFFFF;
+                bottom = top;
+                stroke = night ? STROKE_UNAVAILABLE : 0x33000000;
+            } else {
+                top = night ? CARD_INACTIVE : CARD_INACTIVE_LIGHT;
+                bottom = top;
+                stroke = night ? STROKE_NORMAL : STROKE_LIGHT;
+            }
+        }
+        GradientDrawable card = new GradientDrawable();
+        card.setShape(GradientDrawable.RECTANGLE);
+        card.setCornerRadius(dp(v, rad));
+        if (gradient) {
+            card.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            card.setColors(new int[]{top, bottom});
+        } else {
+            card.setColor(top);
+        }
+        card.setStroke(Math.max(1, Math.round(dp(v, 1f))), stroke);
+        return card;
+    }
+
+    private static int fgColor(boolean night, int state) {
+        if (state == 2) return 0xFFFFFFFF;
+        if (state == 0) return night ? 0x99FFFFFF : 0x99111111;
+        return night ? 0xFFFFFFFF : 0xFF111111;
+    }
+
+    private static float labelAlpha(int st, int state) {
+        if (state == 2) return st == STYLE_SOFT ? 0.90f : 0.88f;
+        if (state == 0) return 0.42f;
+        if (st == STYLE_CLEAR) return 0.78f;
+        if (st == STYLE_SOFT) return 0.82f;
+        return 0.72f;
+    }
+
+    private static void captureOutline(View v, Orig o) {
+        try {
+            o.outlineProvider = v.getOutlineProvider();
+            o.clipToOutline = v.getClipToOutline();
+            o.outlineCaptured = true;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyRoundOutline(View v, Orig o, int rad) {
+        try {
+            if (!o.outlineCaptured) captureOutline(v, o);
+            v.setOutlineProvider(new RoundOutlineProvider(dp(v, rad)));
+            v.setClipToOutline(true);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -490,6 +644,7 @@ final class CcNativeGlass {
         try {
             o.rootBg = v.getBackground();
             o.rootBgCaptured = true;
+            captureOutline(v, o);
             View bgView = (View) getField(v, "bgView");
             if (bgView != null) o.bgAlpha = bgView.getAlpha();
             View iconFrame = (View) getField(v, "iconFrame");
@@ -532,6 +687,16 @@ final class CcNativeGlass {
                 return;
             }
             if (o.rootBgCaptured) v.setBackground(o.rootBg);
+            if (o.outlineCaptured) {
+                try {
+                    v.setOutlineProvider(o.outlineProvider);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    v.setClipToOutline(o.clipToOutline);
+                } catch (Throwable ignored) {
+                }
+            }
             if (!isStandardClass(cn)) return;
             View bgView = (View) getField(v, "bgView");
             if (bgView != null) bgView.setAlpha(o.bgAlpha);

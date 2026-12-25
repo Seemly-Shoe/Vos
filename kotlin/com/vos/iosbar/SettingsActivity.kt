@@ -74,6 +74,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -149,7 +150,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.36"
+private const val VERSION = "v4.37"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -292,6 +293,17 @@ private enum class Detail(val title: String) {
     Licenses("开源声明"),
 }
 
+/** 搜索结果跳转：二级页开对应 DetailActivity；工具 / 关于两组回到「设置」页签。 */
+private fun searchDetail(target: SearchTarget): Detail? = when (target) {
+    SearchTarget.StatusBar -> Detail.StatusBar
+    SearchTarget.ControlCenter -> Detail.ControlCenter
+    SearchTarget.Island -> Detail.Island
+    SearchTarget.Lyrics -> Detail.Lyrics
+    SearchTarget.Notify -> Detail.NotifyIsland
+    SearchTarget.Licenses -> Detail.Licenses
+    SearchTarget.Tools, SearchTarget.About -> null
+}
+
 @Composable
 private fun Shell() {
     val colors = CouiPageDefaults.themeColors()
@@ -310,6 +322,8 @@ private fun Shell() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val searchState = rememberCouiSearchBarState(tabs_searching(tab, searching))
     var restartAsk by remember { mutableStateOf(false) }
     var rootAsk by remember { mutableStateOf(false) }
@@ -374,8 +388,45 @@ private fun Shell() {
         searching = false
         query = ""
     }
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+    }
 
-        val scrollState = rememberScrollState()
+    val scrollState = rememberScrollState()
+    // 搜索弹层关闭后可能要落到「设置」页签里的工具/关于分组：等设置页重新布局两帧再滚过去
+    var pendingSearchScroll by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(tab, pendingSearchScroll) {
+        val mode = pendingSearchScroll ?: return@LaunchedEffect
+        if (tab != 2) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        scrollState.scrollTo(if (mode == 1) scrollState.maxValue else 0)
+        pendingSearchScroll = null
+    }
+    if (searchOpen) {
+        SettingsSearchPage(
+            colors = colors,
+            dark = dark,
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            onBack = {
+                searchOpen = false
+                searchQuery = ""
+            },
+            onPick = { target ->
+                searchOpen = false
+                searchQuery = ""
+                val detail = searchDetail(target)
+                if (detail != null) {
+                    open(detail)
+                } else {
+                    pendingSearchScroll = if (target == SearchTarget.About) 1 else 0
+                    tab = 2
+                }
+            },
+        )
+    } else {
         val localDensity = LocalDensity.current
         val behavior = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior(
             canScroll = { scrollState.maxValue > 0 },
@@ -449,6 +500,10 @@ private fun Shell() {
                         statusTick = statusTick,
                         onRefreshNotify = { NotifySettings.refresh() },
                         onOpen = open,
+                        onOpenSearch = {
+                            searchQuery = ""
+                            searchOpen = true
+                        },
                     )
                     Tab.Features -> FeaturesPage(colors = colors, query = query, onOpen = open)
                     Tab.Settings -> SettingsPage(
@@ -463,6 +518,7 @@ private fun Shell() {
                 }
             }
         }
+    }
 
     // 已授权 root：居中确认
     Dialog(
@@ -1125,7 +1181,26 @@ private fun HomePage(
     statusTick: Int,
     onRefreshNotify: () -> Unit,
     onOpen: (Detail) -> Unit,
+    onOpenSearch: () -> Unit,
 ) {
+    // 搜索入口放首页最上面：按名称/说明/关键词/键名找设置，点结果直达对应设置页
+    Group(colors = colors) {
+        RowScaffold(
+            title = "搜索设置",
+            summary = "按名称、说明、关键词或键名查找，直达对应设置页",
+            icon = {
+                Glyph(
+                    vector = CouiIcons.Outlined.Search,
+                    tint = colors.accent,
+                    modifier = Modifier.size(CouiPageDefaults.iconSize),
+                )
+            },
+            onClick = onOpenSearch,
+        ) {
+            RowChevron()
+        }
+    }
+
     Group(colors = colors) {
         Item(
             contentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = 20.dp),
@@ -1285,6 +1360,9 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     var music by remember { mutableStateOf(prefs.getBoolean("music_card_custom", false)) }
     var nativeGlass by remember { mutableStateOf(Remote.flag("cc_native_glass", true)) }
     var nativeHeader by remember { mutableStateOf(Remote.flag("cc_native_header", true)) }
+    var glassStyle by remember { mutableIntStateOf(Remote.number("cc_glass_style", 0, 0, 2)) }
+    var glassRadius by remember { mutableFloatStateOf(Remote.number("cc_glass_radius", 22, 16, 30).toFloat()) }
+    var glassHideLabels by remember { mutableStateOf(Remote.flag("cc_glass_hide_labels", false)) }
 
     Group(colors = colors) {
         SwitchRow(
@@ -1306,6 +1384,45 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
             ready && custom,
         ) { v ->
             if (Remote.put("cc_native_glass", if (v) "1" else "0")) nativeGlass = v
+        }
+        Divider()
+        PickerRow(
+            title = "玻璃样式",
+            summary = "原生磁贴卡片的材质：玻璃白 / 更清透的磨砂 / 更柔和的柔光",
+            valueText = when (glassStyle) {
+                1 -> "清透磨砂"
+                2 -> "柔光玻璃"
+                else -> "玻璃白"
+            },
+            items = listOf(
+                CouiMenuItem(value = 0, text = "玻璃白", selected = glassStyle == 0),
+                CouiMenuItem(value = 1, text = "清透磨砂", selected = glassStyle == 1),
+                CouiMenuItem(value = 2, text = "柔光玻璃", selected = glassStyle == 2),
+            ),
+            enabled = ready && custom && nativeGlass,
+        ) { v ->
+            if (Remote.put("cc_glass_style", v.toString())) glassStyle = v
+        }
+        Divider()
+        SliderBlock(
+            title = "磁贴圆角",
+            valueText = "${glassRadius.roundToInt()} dp",
+            pos = glassRadius,
+            range = 16f..30f,
+            steps = 13,
+            enabled = ready && custom && nativeGlass,
+            onChange = { glassRadius = it },
+            onFinish = { Remote.put("cc_glass_radius", glassRadius.roundToInt().toString()) },
+            onReset = { glassRadius = 22f; Remote.put("cc_glass_radius", "22") },
+        )
+        Divider()
+        SwitchRow(
+            "隐藏磁贴文字",
+            "只保留图标，磁贴文字隐藏（更接近 iOS 图标格）",
+            glassHideLabels,
+            ready && custom && nativeGlass,
+        ) { v ->
+            if (Remote.put("cc_glass_hide_labels", if (v) "1" else "0")) glassHideLabels = v
         }
         Divider()
         SwitchRow(
@@ -1994,6 +2111,17 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     var sbScaleBattery by remember { mutableFloatStateOf(Remote.number("sb_scale_battery", 100, 70, 130).toFloat()) }
     var sbGapSignalWifi by remember { mutableFloatStateOf(Remote.number("sb_gap_signal_wifi", 0, -3, 10).toFloat()) }
     var sbGapWifiBattery by remember { mutableFloatStateOf(Remote.number("sb_gap_wifi_battery", 0, -3, 10).toFloat()) }
+    var sideOn by remember { mutableStateOf(Remote.flag("sb_side_icons", false)) }
+    var sideDnd by remember { mutableStateOf(Remote.flag("sb_side_dnd", true)) }
+    var sideAlarm by remember { mutableStateOf(Remote.flag("sb_side_alarm", true)) }
+    var sideBt by remember { mutableStateOf(Remote.flag("sb_side_bt", true)) }
+    var sideNet by remember { mutableStateOf(Remote.flag("sb_side_net", false)) }
+    var sideLocation by remember { mutableStateOf(Remote.flag("sb_side_location", false)) }
+    var sideVpn by remember { mutableStateOf(Remote.flag("sb_side_vpn", false)) }
+    var sideGap by remember { mutableFloatStateOf(Remote.number("sb_side_gap", 6, 0, 24).toFloat()) }
+    var sideSpacing by remember { mutableFloatStateOf(Remote.number("sb_side_spacing", 4, 0, 16).toFloat()) }
+    var sideScale by remember { mutableFloatStateOf(Remote.number("sb_side_scale", 100, 60, 130).toFloat()) }
+    var sideY by remember { mutableFloatStateOf(Remote.number("sb_side_y", 0, -8, 8).toFloat()) }
 
     Group(colors = colors) {
         SwitchRow("仿 iOS 状态栏", "左边时钟、右边信号与电量；关掉立即回到系统原样", enabled, ready) { v ->
@@ -2272,6 +2400,119 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
         ) { v ->
             if (Remote.put("sb_hotspot_icon", if (v) "1" else "0")) sbHotspotIcon = v
         }
+    }
+
+    Group(title = "时钟右侧图标", colors = colors) {
+        SwitchRow(
+            "时钟右侧图标",
+            "把勿扰、闹钟、蓝牙、网速、定位、VPN 移到时间右边，可调距离/间距/缩放/垂直偏移；关闭恢复原位置",
+            sideOn,
+            ready && enabled,
+        ) { v ->
+            if (Remote.put("sb_side_icons", if (v) "1" else "0")) sideOn = v
+        }
+        Divider()
+        SwitchRow(
+            "勿扰",
+            "勿扰模式开启时显示",
+            sideDnd,
+            ready && enabled && sideOn,
+        ) { v ->
+            if (Remote.put("sb_side_dnd", if (v) "1" else "0")) sideDnd = v
+        }
+        Divider()
+        SwitchRow(
+            "闹钟",
+            "设了闹钟时显示",
+            sideAlarm,
+            ready && enabled && sideOn,
+        ) { v ->
+            if (Remote.put("sb_side_alarm", if (v) "1" else "0")) sideAlarm = v
+        }
+        Divider()
+        SwitchRow(
+            "蓝牙",
+            "蓝牙开启/连接时显示",
+            sideBt,
+            ready && enabled && sideOn,
+        ) { v ->
+            if (Remote.put("sb_side_bt", if (v) "1" else "0")) sideBt = v
+        }
+        Divider()
+        SwitchRow(
+            "网速",
+            "显示当前网速文字（如 0K/s）",
+            sideNet,
+            ready && enabled && sideOn,
+        ) { v ->
+            if (Remote.put("sb_side_net", if (v) "1" else "0")) sideNet = v
+        }
+        Divider()
+        SwitchRow(
+            "定位",
+            "有应用使用定位时显示",
+            sideLocation,
+            ready && enabled && sideOn,
+        ) { v ->
+            if (Remote.put("sb_side_location", if (v) "1" else "0")) sideLocation = v
+        }
+        Divider()
+        SwitchRow(
+            "VPN",
+            "正在走代理时显示",
+            sideVpn,
+            ready && enabled && sideOn,
+        ) { v ->
+            if (Remote.put("sb_side_vpn", if (v) "1" else "0")) sideVpn = v
+        }
+        Divider()
+        SliderBlock(
+            title = "与时间距离",
+            valueText = "${sideGap.roundToInt()} dp",
+            pos = sideGap,
+            range = 0f..24f,
+            steps = 23,
+            enabled = ready && enabled && sideOn,
+            onChange = { sideGap = it },
+            onFinish = { Remote.put("sb_side_gap", sideGap.roundToInt().toString()) },
+            onReset = { sideGap = 6f; Remote.put("sb_side_gap", "6") },
+        )
+        Divider()
+        SliderBlock(
+            title = "图标间距",
+            valueText = "${sideSpacing.roundToInt()} dp",
+            pos = sideSpacing,
+            range = 0f..16f,
+            steps = 15,
+            enabled = ready && enabled && sideOn,
+            onChange = { sideSpacing = it },
+            onFinish = { Remote.put("sb_side_spacing", sideSpacing.roundToInt().toString()) },
+            onReset = { sideSpacing = 4f; Remote.put("sb_side_spacing", "4") },
+        )
+        Divider()
+        SliderBlock(
+            title = "图标缩放",
+            valueText = "${sideScale.roundToInt()}%",
+            pos = sideScale,
+            range = 60f..130f,
+            steps = 69,
+            enabled = ready && enabled && sideOn,
+            onChange = { sideScale = it },
+            onFinish = { Remote.put("sb_side_scale", sideScale.roundToInt().toString()) },
+            onReset = { sideScale = 100f; Remote.put("sb_side_scale", "100") },
+        )
+        Divider()
+        SliderBlock(
+            title = "垂直偏移",
+            valueText = "${sideY.roundToInt()} dp",
+            pos = sideY,
+            range = -8f..8f,
+            steps = 15,
+            enabled = ready && enabled && sideOn,
+            onChange = { sideY = it },
+            onFinish = { Remote.put("sb_side_y", sideY.roundToInt().toString()) },
+            onReset = { sideY = 0f; Remote.put("sb_side_y", "0") },
+        )
     }
 
     Footer(
