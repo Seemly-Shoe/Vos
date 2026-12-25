@@ -149,7 +149,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.35"
+private const val VERSION = "v4.36"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1283,6 +1283,8 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     var sevenOn by remember { mutableStateOf(prefs.getBoolean("qs_seven_on", true)) }
     var ios by remember { mutableStateOf(prefs.getBoolean("ios_interaction", true)) }
     var music by remember { mutableStateOf(prefs.getBoolean("music_card_custom", false)) }
+    var nativeGlass by remember { mutableStateOf(Remote.flag("cc_native_glass", true)) }
+    var nativeHeader by remember { mutableStateOf(Remote.flag("cc_native_header", true)) }
 
     Group(colors = colors) {
         SwitchRow(
@@ -1297,6 +1299,24 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Group(title = "控制中心设置", colors = colors) {
+        SwitchRow(
+            "原生磁贴玻璃卡片",
+            "把系统原生控制中心磁贴改成 iOS 玻璃圆角卡片（激活蓝 / 未激活玻璃白）；关闭恢复原生样式",
+            nativeGlass,
+            ready && custom,
+        ) { v ->
+            if (Remote.put("cc_native_glass", if (v) "1" else "0")) nativeGlass = v
+        }
+        Divider()
+        SwitchRow(
+            "顶部日期 / 运营商",
+            "控制中心顶部显示日期（含农历）、运营商与信号/WiFi/电池；关闭后显示普通时间状态栏",
+            nativeHeader,
+            ready && custom,
+        ) { v ->
+            if (Remote.put("cc_native_header", if (v) "1" else "0")) nativeHeader = v
+        }
+        Divider()
         SwitchRow(
             "右侧工具栏",
             "点右侧图标在控制中心、音乐卡片和七合一之间切换",

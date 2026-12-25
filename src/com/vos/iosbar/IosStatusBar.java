@@ -31,6 +31,12 @@ final class IosStatusBar {
     private final XposedModule module;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean enabled = true;
+    /** 最近一次 reload 生效的配置签名（enabled/nettype/color/bg/valign/sys_*）。 */
+    private volatile int appliedSig;
+    private volatile boolean appliedOnce;
+    /** 合并订阅/兜底触发的 reload，避免一次刷新变更多个 key 时连发多次。 */
+    private final java.util.concurrent.atomic.AtomicBoolean reloadQueued =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     private View psbv;
     private IosBarView bar;
@@ -104,6 +110,12 @@ final class IosStatusBar {
 
     private final Runnable maintain = new Runnable() {
         @Override public void run() {
+            // 兜底：即使框架不回调远程偏好 listener，也每秒读一次配置签名；有变化就整套 reload。
+            try {
+                liveApply();
+            } catch (Throwable t) {
+                Log.w(TAG, "live apply failed", t);
+            }
             boolean on = screenOn();
             // 连续两次读到熄屏才认，避免状态栏动画期间一次抖动把整条栏藏掉
             offStreak = on ? 0 : offStreak + 1;
@@ -259,7 +271,10 @@ final class IosStatusBar {
         } catch (Throwable t) {
             Log.w(TAG, "shade bar install failed", t);
         }
-        Conf.subscribe(key -> main.post(this::reload));
+        // 远程偏好变化（Conf.refresh 做 diff 后通知）：只对影响缓存字段的 key 触发即时重载。
+        Conf.subscribe(key -> {
+            if (isLiveKey(key)) scheduleLiveApply();
+        });
         Log.i(TAG, "hooks installed");
     }
 
@@ -1328,15 +1343,83 @@ final class IosStatusBar {
         return id == 0 ? null : root.findViewById(id);
     }
 
+    /**
+     * 状态栏缓存字段的轻量签名：IosBarView.reload 读的就是这些键；每帧读取的 sb_* 等
+     * 不走这里（它们由 draw 直接读 Conf，Conf 自动刷新后 1s 内自然生效）。
+     * bit0=enabled, bit1=nettype, bits2-3=color, bits4-5=bg, bits6-7=valign, bits8-13=sys 图标掩码。
+     */
+    private static int liveSig() {
+        int sig = 0;
+        if (Conf.flag("enabled", true)) sig |= 1;
+        if (Conf.flag("nettype", true)) sig |= 1 << 1;
+        sig |= (Conf.number("color", 0, 0, 2) & 3) << 2;
+        sig |= (Conf.number("bg", 0, 0, 2) & 3) << 4;
+        sig |= (Conf.number("valign", 0, 0, 3) & 3) << 6;
+        int mask = 0;
+        if (Conf.flag("sys_mute", true)) mask |= 1;
+        if (Conf.flag("sys_headphones", true)) mask |= 2;
+        if (Conf.flag("sys_alarm", false)) mask |= 4;
+        if (Conf.flag("sys_rotation", false)) mask |= 8;
+        if (Conf.flag("sys_dnd", false)) mask |= 16;
+        if (Conf.flag("sys_vpn", true)) mask |= 32;
+        sig |= mask << 8;
+        return sig;
+    }
+
+    private static boolean isLiveKey(String key) {
+        if (key == null) return true; // 全量通知
+        return "enabled".equals(key) || "nettype".equals(key) || "color".equals(key)
+                || "bg".equals(key) || "valign".equals(key) || key.startsWith("sys_");
+    }
+
+    /** 合并到主线程执行一次 liveApply（订阅回调可能一次变更多个 key）。 */
+    private void scheduleLiveApply() {
+        if (!reloadQueued.compareAndSet(false, true)) return;
+        main.post(() -> {
+            reloadQueued.set(false);
+            try {
+                liveApply();
+            } catch (Throwable t) {
+                Log.w(TAG, "live apply failed", t);
+            }
+        });
+    }
+
+    /** 签名变了才 reload；用于订阅通知与 maintain 每秒兜底。 */
+    private void liveApply() {
+        if (bar == null && kgBar == null) return;
+        int sig = liveSig();
+        if (appliedOnce && sig == appliedSig) return;
+        reload();
+    }
+
     private void reload() {
-        enabled = Conf.flag("enabled", true);
+        int sig = liveSig();
+        boolean on = (sig & 1) != 0;
+        enabled = on;
         if (bar != null) {
             bar.reload();
-            bar.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            bar.setVisibility(on ? View.VISIBLE : View.GONE);
         }
+        IosBarView kb = kgBar;
+        if (kb != null) kb.reload();
         QShadeBar.reloadIfAny();
-        if (enabled) applyHide();
+        if (on) applyHide();
         else restoreNative();
+        // 仅变化/首次打一行，便于在 island-diag.log 里确认实时生效。
+        if (!appliedOnce || sig != appliedSig) {
+            appliedOnce = true;
+            appliedSig = sig;
+            try {
+                IslandGlass.always("iosbar live apply enabled=" + (on ? 1 : 0)
+                        + " net=" + ((sig >> 1) & 1)
+                        + " color=" + ((sig >> 2) & 3)
+                        + " bg=" + ((sig >> 4) & 3)
+                        + " valign=" + ((sig >> 6) & 3)
+                        + " sys=0x" + Integer.toHexString((sig >> 8) & 0x3f));
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void applyHide() {

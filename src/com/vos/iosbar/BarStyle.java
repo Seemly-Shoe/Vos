@@ -21,6 +21,10 @@ public final class BarStyle {
     public android.graphics.Typeface batteryTf;   // 电量数字的字重，null = 跟时钟一致
     public android.graphics.Typeface clockTf;     // 时钟字重，null = 现有 SF Pro Bold
     public String debug = "";         // fades out while the shade takes over
+    // v4.36 真实控制中心顶部行（header 模式）：默认 false/空 → 旧渲染逐像素不变
+    public boolean ios26Header = false;
+    public String dateText = "";      // 非空时替代 st.time，如 "12/26 周六 冬月十八"
+    public String carrierText = "";   // 右上运营商，如 "中国移动HD"
 
     public static BarStyle ofStatusBar(float heightPx, boolean netType,
                                        int bgMode, int fgColor, boolean dark) {

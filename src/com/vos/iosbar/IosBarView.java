@@ -10,6 +10,7 @@ import android.view.View;
 
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.Locale;
 
 /** The view injected into SystemUI's status bar. Native height is treated as 54 iOS points. */
 final class IosBarView extends View {
@@ -30,6 +31,10 @@ final class IosBarView extends View {
     /** overlay 内容左右额外内缩（px）：避让控制中心右上角 +/电源按钮 */
     private float overlayGuardL = 0f, overlayGuardR = 0f;
     private String carrierText = "";
+    // v4.36 真实控制中心 header 模式（仅 QShadeBar 的 overlay 实例会打开）
+    private boolean ios26Header = false;
+    private String ios26Date = "";
+    private String ios26Carrier = "";
     /** Optional callback invoked after this bar actually draws a frame (used by the lock-screen bar). */
     volatile Runnable onDrawn;
     private boolean netType = true;
@@ -171,6 +176,34 @@ final class IosBarView extends View {
         if (!n.equals(carrierText)) {
             carrierText = n;
             invalidate();
+        }
+    }
+
+    /** v4.36 真实控制中心顶部行：on=true 时左侧用 date、右侧用 carrier(+无 RAT 5G)；false 恢复原时间/制式。 */
+    void setIos26Header(boolean on, String date, String carrier) {
+        String nd = date == null ? "" : date.replace('\n', ' ').replace('\r', ' ').trim();
+        String nc = carrier == null ? "" : carrier.replace('\n', ' ').replace('\r', ' ').trim();
+        if (ios26Header == on && ios26Date.equals(nd) && ios26Carrier.equals(nc)) return;
+        ios26Header = on;
+        ios26Date = nd;
+        ios26Carrier = nc;
+        invalidate();
+    }
+
+    /** header 运营商文本：数据卡运营商去空 + HD；已含 HD 不重复，无则空（读共享的 StatusState）。 */
+    String headerCarrier() {
+        try {
+            StatusState st = shareSource != null ? shareSource.state : state;
+            if (st == null) return "";
+            int idx = st.dataSim;
+            if (idx < 0 || idx >= st.simCarrier.length) idx = 0;
+            String c = st.simCarrier[idx];
+            c = c == null ? "" : c.replace('\n', ' ').replace('\r', ' ').trim();
+            if (c.isEmpty()) return "";
+            if (c.toUpperCase(Locale.US).contains("HD")) return c;
+            return c + "HD";
+        } catch (Throwable t) {
+            return "";
         }
     }
 
@@ -701,6 +734,9 @@ final class IosBarView extends View {
         style.clockTf = cw >= 100 ? Fonts.variable(getContext(), cw) : null;
         style.sysIconMask = sysIconMask;
         style.rightOnly = !overlay && rightOnly;
+        style.ios26Header = ios26Header;
+        style.dateText = ios26Date == null ? "" : ios26Date;
+        style.carrierText = ios26Carrier == null ? "" : ios26Carrier;
         // Keyguard uses the collector's dual-SIM operator name joined by '|'.
         style.carrier = keyguard ? (state.carrier == null ? "" : state.carrier) : carrierText;
         if (!keyguard) {

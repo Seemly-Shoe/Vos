@@ -69,11 +69,13 @@ final class QShadeBar {
     private static final int BTN_EDIT = 0x770b0a4a;
     private static final int BTN_POWER = 0x770b0a4f;
     private static final long PROVIDER_CACHE_MS = 1500L;
-    // overlay 显示：未显示时展开比例 >= 0.985 才显示；已显示时收起 < 0.05 才隐藏（收起过程中继续显示，
-    // 原生行在 qs_custom_v2 开启期间始终隐藏，不参与过渡）
+    // overlay 显示：未显示时展开比例 >= 0.985 才显示；已显示时收起 < 0.90 就隐藏。
+    // 原生行在 keepHidden 期间始终隐藏（不恢复），所以提前隐藏 overlay 不会露出 vivo 行；
+    // 避免旧值 0.004 让仿 iOS 状态栏在真实 CC 视觉收起后仍悬在顶部、随后突然消失（闪/残留）。
     private static final float SHOW_THRESHOLD = 0.985f;
-    // 收起时一直保持显示到几乎完全关闭，避免收起瞬间露出底层原生/旧控制中心或状态栏而闪一下。
-    private static final float HIDE_THRESHOLD = 0.004f;
+    private static final float HIDE_THRESHOLD = 0.90f;
+    /** 面板 hook 里“开始展开/已离开关闭”的触发阈值，保持旧值（仅用于 post tick 的边沿，不参与 overlay 显隐）。 */
+    private static final float OUT_THRESHOLD = 0.004f;
     private static final long TICK_VISIBLE_MS = 100L;
     private static final long TICK_HIDDEN_MS = 200L;
     private static final long SCAN_GAP_MS = 1500L;
@@ -118,6 +120,11 @@ final class QShadeBar {
     // v4.35 控制中心展开 120Hz：只改系统窗口 LP.preferredRefreshRate；不支持/失败则放弃并只记一次日志
     private boolean hzApplied;
     private boolean hzSkip;
+    // v4.36 header 日志/状态
+    private boolean hdrLoggedOn;
+    private boolean hdrErrLogged;
+    private long lastHdrLogAt;
+    private long lastRowHideLogAt;
     private boolean hzFailLogged;
     private float hzOrigRate;
     private View hzTarget;
@@ -334,8 +341,8 @@ final class QShadeBar {
                     Float f = IosStatusBar.readFloat(chain.getThisObject(), "mExpandedFraction");
                     if (f != null) {
                         float nf = clamp01(f);
-                        boolean wasOut = panelFraction > HIDE_THRESHOLD;
-                        boolean nowOut = nf > HIDE_THRESHOLD;
+                        boolean wasOut = panelFraction > OUT_THRESHOLD;
+                        boolean nowOut = nf > OUT_THRESHOLD;
                         boolean wasFull = panelFraction >= SHOW_THRESHOLD;
                         boolean nowFull = nf >= SHOW_THRESHOLD;
                         panelFraction = nf;
@@ -395,7 +402,8 @@ final class QShadeBar {
             qf = qsCenterFraction(now);
             nf = panelViewFraction(now);
             mf = Math.max(Math.max(sf, pf), Math.max(qf, nf));
-            // overlay 自身可见性：未显示时 >=0.985 才显示；已显示时 <0.05 才隐藏（收回过程继续盖着）
+            // overlay 自身可见性（v4.36 提前隐藏）：未显示时 >=0.985 才显示；已显示时 <0.90 就隐藏，
+            // 原生行仍 keepHidden/enforceHidden，不会露出 vivo 行；避免真实 CC 收起后 overlay 残留/闪。
             expanded = lastVisible ? (mf >= HIDE_THRESHOLD) : (mf >= SHOW_THRESHOLD);
             lastMf = mf;
             host = hostRef.get();
@@ -488,7 +496,15 @@ final class QShadeBar {
             if (visible) {
                 lastVisible = true;
             } else {
-                // overlay 不显示（下拉中/收起中/熄屏）：overlay GONE，但原生行继续保持隐藏，不恢复 alpha
+                // overlay 不显示（收起 <0.90 / 下拉未到 0.985 / 熄屏 / 行缺失）：overlay GONE，
+                // 但原生行继续保持隐藏（不调用 restoreHidden），所以不会闪出 vivo 状态栏。
+                if (lastVisible && now - lastRowHideLogAt > 1000L) {
+                    lastRowHideLogAt = now;
+                    try {
+                        IslandGlass.always("shadebar row-overlay hide mf=" + round2(mf));
+                    } catch (Throwable ignored) {
+                    }
+                }
                 lastVisible = false;
                 if (overlay != null && overlay.getVisibility() != View.GONE) {
                     overlay.setVisibility(View.GONE);
@@ -497,10 +513,20 @@ final class QShadeBar {
             }
         }
 
+        // v4.36 header：仅“真实参考 CC(qs=true) + 开关 cc_native_header 开 + overlay 可见”时启用；
+        // qs=false(系统默认 CC)、开关关、隐藏/收起/熄屏/关闭定制时恢复原时间/制式绘制。
+        if (overlay != null) {
+            boolean hdrOn = customOn && visible && qs && Conf.flag("cc_native_header", true);
+            if (hdrOn) applyIos26Header(overlay, host, now);
+            else clearIos26Header(overlay, now);
+        }
+
         // v4.35 120Hz：真实原生 CC 展开/显示期间给窗口设 preferredRefreshRate=120，收起/熄屏/关闭/宿主丢失时恢复原值。
         // 放在行 overlay 逻辑之后，与 overlay 是否命中行解耦（只要 CC 实际展开就尝试）；失败只记一次并放弃，不崩。
-        boolean wantHz = enabled && customOn && expanded
-                && host != null && !IosStatusBar.screenOffConfirmed();
+        // 注意：overlay 在 mf<0.90 就隐藏了，但真实 CC 可能还在 0.90→0 收起动画中；
+        // 120Hz 继续保留到 mf<0.02，避免收起尾声掉回 60Hz 卡顿。
+        boolean wantHz = enabled && customOn && host != null
+                && !IosStatusBar.screenOffConfirmed() && (expanded || mf >= 0.02f);
         if (wantHz) {
             enableHighRefresh(host);
         } else {
@@ -805,6 +831,77 @@ final class QShadeBar {
             logHz("ioscc 120hz off");
         } else {
             failHz("restore " + err);
+        }
+    }
+
+    // ------------------------------------------------------------------ v4.36 header（真实 CC 顶部日期/农历/运营商）
+
+    private void headerErr(String where, Throwable t) {
+        if (hdrErrLogged) return;
+        hdrErrLogged = true;
+        try {
+            IslandGlass.always("ioscc header err " + where + " "
+                    + (t == null ? "?" : t.getClass().getSimpleName()));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 真实 CC + header 开关开 + overlay 可见：date 来自 IosCC.dateHeader()，carrier 来自数据卡运营商 + HD。 */
+    private void applyIos26Header(IosBarView b, View host, long now) {
+        if (b == null) return;
+        String date = "";
+        String carrier = "";
+        try {
+            Context hc = host != null ? host.getContext() : context();
+            if (hc != null) {
+                IosCC cc = IosCC.get(hc);
+                if (cc != null) {
+                    String d = cc.dateHeader();
+                    if (d != null) date = d.replace('\n', ' ').replace('\r', ' ').trim();
+                }
+            }
+        } catch (Throwable t) {
+            headerErr("date", t);
+        }
+        try {
+            carrier = b.headerCarrier();
+        } catch (Throwable t) {
+            headerErr("carrier", t);
+        }
+        try {
+            b.setIos26Header(true, date, carrier);
+        } catch (Throwable t) {
+            headerErr("set", t);
+        }
+        if (!hdrLoggedOn) {
+            hdrLoggedOn = true;
+            if (now - lastHdrLogAt >= 500L) {
+                lastHdrLogAt = now;
+                try {
+                    IslandGlass.always("ioscc header on date=" + date + " carrier=" + carrier);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** 退出 header：恢复原时间/5G 绘制；off 日志每次 on→off 一次（500ms 节流）。 */
+    private void clearIos26Header(IosBarView b, long now) {
+        if (b == null) return;
+        try {
+            b.setIos26Header(false, "", "");
+        } catch (Throwable t) {
+            headerErr("clear", t);
+        }
+        if (hdrLoggedOn) {
+            hdrLoggedOn = false;
+            if (now - lastHdrLogAt >= 500L) {
+                lastHdrLogAt = now;
+                try {
+                    IslandGlass.always("ioscc header off");
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 

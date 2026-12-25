@@ -138,10 +138,13 @@ public final class BarRenderer {
 
 
         // Time, left side, iOS bold；字号/字重可由 sb_clock_size / sb_clock_weight 调整。
+        // v4.36 header 模式：左侧显示 dateText（日期/农历；17u semibold、不压字距），空则回退原时间。
         int clockSize = Conf.number("sb_clock_size", 17, 12, 24);
-        p.setTypeface(s.clockTf != null ? s.clockTf : tfBold);
-        p.setTextSize(clockSize * u);
-        p.setTextScaleX(1.046f);
+        String hdrDate = s.ios26Header && s.dateText != null ? s.dateText.trim() : "";
+        boolean useDate = !hdrDate.isEmpty();
+        p.setTypeface(useDate ? tf : (s.clockTf != null ? s.clockTf : tfBold));
+        p.setTextSize(useDate ? 17f * u : clockSize * u);
+        p.setTextScaleX(useDate ? 1.0f : 1.046f);
         p.setColor(fg);
         p.setTextAlign(Paint.Align.LEFT);
         boolean clockNoShadow = !"0".equals(Conf.get("clock_no_shadow", "1"));
@@ -151,7 +154,15 @@ public final class BarRenderer {
         // 时间左右移动（dp；只平移左侧时间及定位箭头，岛/右侧不动）
         float timeShift = Conf.number("sb_time_shift", 0, -24, 24) * u;
         float timeX = Math.max(2f * u, clockBaseX + timeShift);
-        float timeW = p.measureText(st.time);
+        String leftText = st.time;
+        if (useDate) {
+            // 给右侧 carrier/图标组预留 140u；日期超宽省略号防重叠（常见日期约 160u 不触发）
+            float rightBase = width - INSET * u + s.insetRight
+                    - Conf.number("sb_right_shift", 0, 0, 40) * u;
+            float maxDateW = Math.max(70f * u, rightBase - 140f * u - timeX);
+            leftText = clip(p, hdrDate, maxDateW);
+        }
+        float timeW = p.measureText(leftText);
         // 灵动岛展开时时间不再直接消失：先往左让，实在放不下就等比缩小到放得下
         float drawX = timeX;
         float clkScale = 1f;
@@ -163,8 +174,8 @@ public final class BarRenderer {
                 float avail = limit - minX;
                 if (avail > 6f * u && timeW > 1f) {
                     clkScale = Math.max(0.75f, avail / timeW);
-                    p.setTextSize(clockSize * u * clkScale);
-                    timeW = p.measureText(st.time);
+                    p.setTextSize((useDate ? 17f * u : clockSize * u) * clkScale);
+                    timeW = p.measureText(leftText);
                     drawX = Math.max(minX, limit - timeW);
                 }
             }
@@ -212,7 +223,7 @@ public final class BarRenderer {
             int timeA = Math.round(255 * Math.max(0f, Math.min(1f, s.timeAlpha)));
             if (timeA > 4) {
             p.setAlpha(timeA);
-            c.drawText(st.time, drawX, cy - (p.ascent() + p.descent()) / 2f, p);
+            c.drawText(leftText, drawX, cy - (p.ascent() + p.descent()) / 2f, p);
             if (st.locationActive && Conf.flag("sys_location", true)) {
                 float ah = 6.3f * u; // 12.6pt arrow
                 float arrowCx = drawX + timeW + 4f * u + ah;
@@ -243,6 +254,11 @@ public final class BarRenderer {
         boolean batteryLyric = hasBarLyric(true);
 
         if (!batteryLyric) {
+        // v4.36 header：有 carrier 时图标组整体下移 7u 给 carrier 让行；carrier 空/非 header 时原地。
+        boolean hdrMode = s.ios26Header;
+        String hdrCarrier = hdrMode && s.carrierText != null ? s.carrierText.trim() : "";
+        boolean hdrCarrierOn = hdrMode && !hdrCarrier.isEmpty();
+        float rcy = hdrCarrierOn ? cy + 7f * u : cy;
         // Right cluster, right to left: battery, Wi-Fi, signal, 5G.
         // iOS keeps ~30pt on a 393pt-wide screen ≈ 7.6% of the width. Scaled
         // to our 419.3-unit canvas that is 32u on both sides, not a copy of the
@@ -252,6 +268,27 @@ public final class BarRenderer {
         float rightShift = Conf.number("sb_right_shift", 0, 0, 40) * u;
         right -= rightShift;
         if (right > width - 2f * u) right = width - 2f * u;
+        // v4.36 header：右上运营商 12u 白字，右对齐到 right，位于图标组上方（baseline=cy-11.5u）。
+        // 过长裁到约 9 个汉字（108u）并省略号；carrier 矩形与 avoid 相交时跳过；顶部过紧时下移保 1u 边距。
+        if (hdrCarrierOn) {
+            p.setTypeface(tf);
+            p.setTextSize(12f * u);
+            p.setTextScaleX(1f);
+            p.setTextAlign(Paint.Align.RIGHT);
+            p.setColor(fg);
+            p.clearShadowLayer();
+            float maxCarrierW = Math.min(108f * u, width * 0.42f);
+            String showC = clip(p, hdrCarrier, Math.max(12f * u, maxCarrierW));
+            float cw = p.measureText(showC);
+            float cBase = cy - 11.5f * u;
+            float minBase = 1.0f * u - p.ascent();
+            if (cBase < minBase) cBase = minBase;
+            RectF cRect = new RectF(right - cw, cBase + p.ascent(), right, cBase + p.descent());
+            if (!avoided(cRect, s)) {
+                c.drawText(showC, right, cBase, p);
+            }
+            p.clearShadowLayer();
+        }
         // 分项缩放/间距（默认 100 / 0 → 与原布局逐像素一致）
         float scBattery = Conf.number("sb_scale_battery", 100, 70, 130) / 100f;
         float scWifi = Conf.number("sb_scale_wifi", 100, 70, 130) / 100f;
@@ -274,9 +311,9 @@ public final class BarRenderer {
                 }
             }
         }
-        RectF battRect = new RectF(bx, cy - bh / 2f, bx + bw, cy + bh / 2f);
+        RectF battRect = new RectF(bx, rcy - bh / 2f, bx + bw, rcy + bh / 2f);
         if (!avoided(battRect, s)) {
-            drawBattery(c, bx, cy - bh / 2f, u * scBattery, fg, st,
+            drawBattery(c, bx, rcy - bh / 2f, u * scBattery, fg, st,
                     s.batteryTf != null ? s.batteryTf : tfBold);
         }
 
@@ -285,10 +322,10 @@ public final class BarRenderer {
         if (st.airplane) {
             // Match the battery height and center the glyph on the same line.
             float planeCx = cursor - 5.5f * u - 7f * 0.93f * u;
-            RectF pr = new RectF(planeCx - 8f * u, cy - 8f * u,
-                    planeCx + 8f * u, cy + 8f * u);
+            RectF pr = new RectF(planeCx - 8f * u, rcy - 8f * u,
+                    planeCx + 8f * u, rcy + 8f * u);
             if (!avoided(pr, s)) {
-                drawPlane(c, planeCx, cy, u, fg);
+                drawPlane(c, planeCx, rcy, u, fg);
                 // 静音/振动/闹钟等系统图标从飞机左边开始排（以前从电池左边开始，直接叠在飞机上）
                 signalLeft = planeCx - 8f * u;
             }
@@ -301,9 +338,13 @@ public final class BarRenderer {
             // to the right of the bars and uses the bold face like the system.
             // v4.35 sb_rat_on_wifi：WiFi 下仍显示 5G/4G/5GA 制式标（默认 false，完全保持旧行为）；
             // 打开后沿用下面 label!=null 的 11u+宽度预留/避让布局，不会与 WiFi 图标重叠。
-            String label = (s.netType && st.mobileData
-                    && (!st.wifi || Conf.flag("sb_rat_on_wifi", false)))
-                    ? NetLabel.display(st.netType) : "";
+            // v4.36 header 模式不画 5G/4G 制式文字；默认 false 时条件与旧版逐位一致。
+            String label = "";
+            if (!hdrMode) {
+                label = (s.netType && st.mobileData
+                        && (!st.wifi || Conf.flag("sb_rat_on_wifi", false)))
+                        ? NetLabel.display(st.netType) : "";
+            }
             if (label.isEmpty()) label = null;
             boolean hasSignal = st.simCount > 0 && st.mobileData;
             boolean dual = st.simCount >= 2;
@@ -321,16 +362,16 @@ public final class BarRenderer {
                 float totalW = (st.wifi ? (5.5f + gapWB) * u + ww : 0f)
                         + (hasSignal ? (label != null ? 11f * u + labelW : gap * u) + cw : 0f);
                 if (totalW > 0f) {
-                    RectF grp = new RectF(cursor - totalW, cy - 10f * u, cursor, cy + 10f * u);
+                    RectF grp = new RectF(cursor - totalW, rcy - 10f * u, cursor, rcy + 10f * u);
                     hideGroup = RectF.intersects(grp, s.avoid);
                 }
             }
             if (!wifiFirst && st.wifi && !hideGroup) {
                 float wx = cursor - (5.5f + gapWB) * u - ww;
-                RectF wf = new RectF(wx, cy - wh / 2f, wx + ww, cy + wh / 2f);
+                RectF wf = new RectF(wx, rcy - wh / 2f, wx + ww, rcy + wh / 2f);
                 if (!avoided(wf, s)) {
                     if (!WifiAssets.draw(c, wf, st.wifiLevel, s.darkIcons)) {
-                        drawWifi(c, wx, cy - 5.5f * u * scWifi, u * scWifi, fg, st.wifiLevel);
+                        drawWifi(c, wx, rcy - 5.5f * u * scWifi, u * scWifi, fg, st.wifiLevel);
                     }
                     cursor = wx;
                 }
@@ -346,17 +387,17 @@ public final class BarRenderer {
                         ? cursor - sigGap - labelW - 5.5f * u
                         : cursor - sigGap;
                 float cx = rightEdge - cw;
-                RectF signalRect = new RectF(cx, cy - 10f * u * scSignal,
-                        cx + cw, cy + 10f * u * scSignal);
+                RectF signalRect = new RectF(cx, rcy - 10f * u * scSignal,
+                        cx + cw, rcy + 10f * u * scSignal);
                 boolean signalDrawn = !avoided(signalRect, s);
                 if (signalDrawn) {
                     signalLeft = cx;
                     if (dual) {
-                        if (!SignalAssets.drawDual(c, cx, cy, u * scSignal, st, fg)) {
-                            drawCellular(c, cx, cy, u * scSignal, fg, st);
+                        if (!SignalAssets.drawDual(c, cx, rcy, u * scSignal, st, fg)) {
+                            drawCellular(c, cx, rcy, u * scSignal, fg, st);
                         }
-                    } else if (!SignalAssets.draw(c, cx, cy, u * scSignal, st, s.darkIcons)) {
-                        drawCellular(c, cx, cy, u * scSignal, fg, st);
+                    } else if (!SignalAssets.draw(c, cx, rcy, u * scSignal, st, s.darkIcons)) {
+                        drawCellular(c, cx, rcy, u * scSignal, fg, st);
                     }
                 }
                 if (label != null && signalDrawn) {
@@ -364,9 +405,9 @@ public final class BarRenderer {
                     p.setTextSize(labelSize);
                     p.setTextAlign(Paint.Align.RIGHT);
                     if (!s.darkIcons) p.setShadowLayer(1.8f * u, 0f, 0.6f * u, 0x70000000);
-                    RectF labelRect = new RectF(lr - labelW, cy - 8f * u, lr, cy + 8f * u);
+                    RectF labelRect = new RectF(lr - labelW, rcy - 8f * u, lr, rcy + 8f * u);
                     if (!avoided(labelRect, s)) {
-                        drawNetLabel(c, p, label, lr, cy, labelSize, labelW, fg);
+                        drawNetLabel(c, p, label, lr, rcy, labelSize, labelW, fg);
                     }
                     p.setTextAlign(Paint.Align.RIGHT);
                     p.setTextSize(labelSize);
@@ -376,10 +417,10 @@ public final class BarRenderer {
             }
             if (wifiFirst && st.wifi && !hideGroup) {
                 float wx = cursor - (5.5f + gapWB) * u - ww;
-                RectF wf = new RectF(wx, cy - wh / 2f, wx + ww, cy + wh / 2f);
+                RectF wf = new RectF(wx, rcy - wh / 2f, wx + ww, rcy + wh / 2f);
                 if (!avoided(wf, s)) {
                     if (!WifiAssets.draw(c, wf, st.wifiLevel, s.darkIcons)) {
-                        drawWifi(c, wx, cy - 5.5f * u * scWifi, u * scWifi, fg, st.wifiLevel);
+                        drawWifi(c, wx, rcy - 5.5f * u * scWifi, u * scWifi, fg, st.wifiLevel);
                     }
                     cursor = wx;
                 }
@@ -390,7 +431,7 @@ public final class BarRenderer {
         // 不影响信号/WiFi/5G，现有 sb_island_hide_signal 独立保留）。
         boolean hideIcons = Conf.flag("sb_island_hide_icons", false) && s.avoid != null;
         if (!hideIcons) {
-            drawStatusIcons(c, iconRight, cy, u, fg, st, s.sysIconMask, s.avoid);
+            drawStatusIcons(c, iconRight, rcy, u, fg, st, s.sysIconMask, s.avoid);
         }
         }
     }
