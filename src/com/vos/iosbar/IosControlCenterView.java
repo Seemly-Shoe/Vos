@@ -13,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -43,8 +44,8 @@ final class IosControlCenterView extends View {
     private static final String TAG = "iOSBar";
 
     // ---- palette ----
-    private static final int COLOR_BG_TOP = 0xE00C0C10;
-    private static final int COLOR_BG_BOTTOM = 0xEA101014;
+    private static final int COLOR_BG_TOP = 0xFF0A0A0D;
+    private static final int COLOR_BG_BOTTOM = 0xFF15151B;
     private static final int COLOR_CARD = 0x26FFFFFF;
     private static final int COLOR_CARD_BORDER = 0x24FFFFFF;
     private static final int COLOR_BLUE = 0xFF0A84FF;
@@ -518,10 +519,23 @@ final class IosControlCenterView extends View {
     }
 
     private void drawBackground(Canvas canvas, int w, int h) {
+        // 不透明深色底（盖住底下的原生/参考控制中心，避免透出重影），再叠两团很淡的光晕模拟 iOS 壁纸模糊
         if (bgShader != null) fillPaint.setShader(bgShader);
         else fillPaint.setShader(null);
         fillPaint.setColor(COLOR_BG_TOP);
         canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+        try {
+            fillPaint.setShader(new RadialGradient(w * 0.18f, h * 0.16f, Math.max(w, h) * 0.55f,
+                    0x33405BFF, 0x00000000, Shader.TileMode.CLAMP));
+            canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+            fillPaint.setShader(new RadialGradient(w * 0.92f, h * 0.58f, Math.max(w, h) * 0.5f,
+                    0x22FF7A4D, 0x00000000, Shader.TileMode.CLAMP));
+            canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+            fillPaint.setShader(new RadialGradient(w * 0.55f, h * 0.95f, Math.max(w, h) * 0.55f,
+                    0x1A7C6BFF, 0x00000000, Shader.TileMode.CLAMP));
+            canvas.drawRect(0f, 0f, (float) w, (float) h, fillPaint);
+        } catch (Throwable ignored) {
+        }
         fillPaint.setShader(null);
     }
 
@@ -746,7 +760,8 @@ final class IosControlCenterView extends View {
         float dw = bw * sc, dh = bh * sc;
         iconPaint.setColorFilter(color == COLOR_TEXT ? filterWhite : filterDark);
         iconPaint.setAlpha((int) (255f * clamp01(alpha)));
-        canvas.drawBitmap(bm, cx - dw / 2f, cy - dh / 2f, iconPaint);
+        tmpDst.set(cx - dw / 2f, cy - dh / 2f, cx + dw / 2f, cy + dh / 2f);
+        canvas.drawBitmap(bm, null, tmpDst, iconPaint);
         iconPaint.setAlpha(255);
         iconPaint.setColorFilter(null);
     }
