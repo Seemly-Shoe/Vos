@@ -67,7 +67,8 @@ final class QShadeBar {
     // overlay 显示：未显示时展开比例 >= 0.985 才显示；已显示时收起 < 0.05 才隐藏（收起过程中继续显示，
     // 原生行在 qs_custom_v2 开启期间始终隐藏，不参与过渡）
     private static final float SHOW_THRESHOLD = 0.985f;
-    private static final float HIDE_THRESHOLD = 0.05f;
+    // 收起时一直保持显示到几乎完全关闭，避免收起瞬间露出底层原生/旧控制中心或状态栏而闪一下。
+    private static final float HIDE_THRESHOLD = 0.004f;
     private static final long TICK_VISIBLE_MS = 100L;
     private static final long TICK_HIDDEN_MS = 200L;
     private static final long SCAN_GAP_MS = 1500L;
@@ -369,9 +370,11 @@ final class QShadeBar {
         RowInfo info = null;
         if (enabled) {
             qs = readQsCustom(now);
-            customOn = qs;
+            // active = 仿 iOS 状态栏总开关开启：无论控制中心定制开/关都要接管控制中心里的状态栏。
+            // qs_custom_v2=false 时系统默认控制中心仍显示我们的状态栏（行位置 overlay），但不启用全屏仿 iOS 面板。
+            customOn = true;
         }
-        boolean iosMode = customOn && STYLE_IOS.equals(ccStyle);
+        boolean iosMode = customOn && qs && STYLE_IOS.equals(ccStyle);
         iosModeOn = iosMode;
         if (!iosMode) hideIos();
         if (customOn) {

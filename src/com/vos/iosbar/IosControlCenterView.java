@@ -585,8 +585,9 @@ final class IosControlCenterView extends View {
         float rad = it.rad * scale;
         float cx = it.cx, cy = it.cy;
         fillPaint.setShader(null);
+        // 注意：COLOR_BTN_OFF 自带 alpha(0x33)；不能再 setAlpha(255)，否则未激活圆钮会变成实心白，
+        // 白色图标在白底上就“消失”了（v4.32 截图里的空白圆）。
         fillPaint.setColor(active ? COLOR_BLUE : COLOR_BTN_OFF);
-        fillPaint.setAlpha(255);
         canvas.drawCircle(cx, cy, rad, fillPaint);
         if (press > 0.01f) {
             fillPaint.setColor(0xFFFFFFFF);

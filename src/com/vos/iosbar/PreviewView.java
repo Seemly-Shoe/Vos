@@ -25,29 +25,6 @@ public final class PreviewView extends View {
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
     }
 
-    /** 设置页用：先初始化模块资源（字体/SF 图标/WiFi/状态图标），再取字体。 */
-    public PreviewView(Context c) {
-        this(c, ensureSemi(c), ensureBold(c));
-    }
-
-    private static Typeface ensureSemi(Context c) {
-        ensureAssets(c);
-        return Fonts.semibold(c);
-    }
-
-    private static Typeface ensureBold(Context c) {
-        ensureAssets(c);
-        return Fonts.bold(c);
-    }
-
-    private static void ensureAssets(Context c) {
-        try {
-            Context app = c.getApplicationContext();
-            ModuleAssets.ensure(app != null ? app : c);
-        } catch (Throwable ignored) {
-        }
-    }
-
     public void setStyle(BarStyle s) {
         style = s;
         invalidate();
@@ -60,20 +37,6 @@ public final class PreviewView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (style == null || state == null) return;
-        // 预览与 SystemUI 共用 Conf/BarRenderer：从设置端偏好读取图标开关与字重。
-        int iconMask = 0;
-        if (Conf.flag("sys_mute", true)) iconMask |= 1;
-        if (Conf.flag("sys_headphones", true)) iconMask |= 2;
-        if (Conf.flag("sys_alarm", false)) iconMask |= 4;
-        if (Conf.flag("sys_rotation", false)) iconMask |= 8;
-        if (Conf.flag("sys_dnd", false)) iconMask |= 16;
-        if (Conf.flag("sys_vpn", true)) iconMask |= 32;
-        style.sysIconMask = iconMask;
-        int clockWeight = Conf.number("sb_clock_weight", 0, 0, 900);
-        style.clockTf = clockWeight >= 100 ? Fonts.variable(getContext(), clockWeight) : null;
-        int batteryWeight = Conf.number("battery_weight", 0, 0, 900);
-        style.batteryTf = batteryWeight >= 300 ? Fonts.variable(getContext(), batteryWeight) : null;
-
         float w = getWidth();
         float h = getHeight();
         float r = 24f * getResources().getDisplayMetrics().density;
