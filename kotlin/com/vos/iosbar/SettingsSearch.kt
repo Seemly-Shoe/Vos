@@ -77,19 +77,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("免打扰", "开着免打扰时显示", SearchTarget.StatusBar, "sys_dnd 额外图标 免打扰 勿扰 dnd 图标"),
     e("热点图标", "开启热点后，在状态栏右侧显示热点（链环）图标", SearchTarget.StatusBar, "sb_hotspot_icon 额外图标 热点 hotspot 图标"),
 
-    // ---------- 控制中心 ----------
-    e("控制中心定制", "在系统控制中心基础上定制工具栏、音乐卡片与七合一；关闭后恢复系统默认控制中心（仍显示仿 iOS 状态栏）", SearchTarget.ControlCenter, "qs_custom_v2 控制中心 总开关 control center 定制"),
-    e("原生磁贴玻璃卡片", "把系统原生控制中心磁贴改成 iOS 玻璃圆角卡片（激活蓝 / 未激活玻璃白）；关闭恢复原生样式", SearchTarget.ControlCenter, "cc_native_glass 控制中心设置 磁贴 玻璃 卡片 glass 原生"),
-    e("原生磁贴重排", "在系统原生控件上重排：亮度/音量滑块移到音乐卡下方左侧，振动/静音与蓝牙放右列", SearchTarget.ControlCenter, "cc_native_reorder 控制中心设置 重排 布局 滑块 音乐卡 蓝牙 振动 静音"),
-    e("头部按钮玻璃", "把控制中心右上角的原生编辑 / 设置等按钮改成玻璃圆底（保留原生点击）", SearchTarget.ControlCenter, "cc_native_header_glass 控制中心设置 头部 按钮 编辑 设置 玻璃圆底"),
-    e("玻璃样式", "原生磁贴卡片的材质：玻璃白 / 更清透的磨砂 / 更柔和的柔光", SearchTarget.ControlCenter, "cc_glass_style 控制中心设置 磁贴 玻璃样式 清透磨砂 柔光玻璃 玻璃白 glass style"),
-    e("磁贴圆角", "原生磁贴玻璃卡片的圆角大小（16–30 dp，默认 22）", SearchTarget.ControlCenter, "cc_glass_radius 控制中心设置 磁贴 圆角 radius"),
-    e("隐藏磁贴文字", "只保留图标，磁贴文字隐藏（更接近 iOS 图标格）", SearchTarget.ControlCenter, "cc_glass_hide_labels 控制中心设置 磁贴 文字 隐藏 图标 hide labels"),
-    e("七合一磁贴", "用七合一 2×2 圆盘替换控制中心的连接组磁贴；关闭后恢复系统磁贴", SearchTarget.ControlCenter, "qs_seven_on 控制中心设置 七合一 磁贴 2x2 圆盘 个人热点 蓝牙 wifi"),
-    e("iOS 互动效果", "按压高光与跟手形变，覆盖磁贴、音乐卡片与七合一二级页", SearchTarget.ControlCenter, "ios_interaction 控制中心设置 互动 按压 高光 动画 形变 ios"),
-    e("音乐卡片定制", "关闭后音乐卡片与二级页面恢复官方默认", SearchTarget.ControlCenter, "music_card_custom 控制中心设置 音乐 卡片 音乐卡片 媒体"),
-    e("七合一编辑", "选择磁贴、排列顺序与图标颜色，改完点「保存」后生效", SearchTarget.ControlCenter, "qs_seven_order qs_seven_disc_colors 控制中心设置 七合一 编辑 磁贴 颜色 顺序 二级页"),
-
+    
     // ---------- 原子岛样式 ----------
     e("原子岛玻璃", "给岛铺系统液态玻璃底。切换会重启原子岛进程，正在显示的消息/通话岛会中断；只想要歌词可以关掉", SearchTarget.Island, "island_glass_on 原子岛样式 玻璃 液态玻璃 总开关 glass"),
     e("材质强度", "玻璃材质强度：强 / 中 / 文件夹", SearchTarget.Island, "island_glass 原子岛样式 材质 强度 玻璃 strong medium folder"),
@@ -227,7 +215,7 @@ private fun searchRank(entry: SearchEntry, tokens: List<String>, compactQuery: S
 @Composable
 internal fun searchTargetIcon(target: SearchTarget): ImageVector = when (target) {
     SearchTarget.StatusBar -> CouiIcons.Filled.Battery
-    SearchTarget.ControlCenter -> ImageVector.vectorResource(R.drawable.ic_set_12_sliders)
+    SearchTarget.ControlCenter -> CouiIcons.Filled.Battery
     SearchTarget.Island -> ImageVector.vectorResource(R.drawable.ic_ui_island)
     SearchTarget.Lyrics -> ImageVector.vectorResource(R.drawable.ic_ui_lyrics)
     SearchTarget.Notify -> CouiIcons.Filled.Bell

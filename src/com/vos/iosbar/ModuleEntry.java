@@ -53,7 +53,8 @@ public class ModuleEntry extends ModuleMain {
             }
             return;
         }
-        boolean ccPkg = !islandProc && (SYSUI.equals(pkg) || PLUGIN.equals(pkg));
+        // v4.54：控制中心定制功能已整体移除，不再安装参考控制中心 / 原生 CC 玻璃 / 重排 / 头部按钮 / 探测等 hook。
+        boolean ccPkg = false;
         if (!param.isFirstPackage()) {
             // 非首个包回调：我们自己的 hook 已经装过；参考控制中心仍按参考 ApiEntry 的做法尝试（幂等）。
             if (ccPkg) safeCcInstall(param, pkg);

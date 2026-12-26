@@ -266,11 +266,7 @@ final class IosStatusBar {
         hookShadeExpansion(cl);
         hookClockDraw(cl);
         hookClockTransition(cl);
-        try {
-            QShadeBar.install(module, cl);
-        } catch (Throwable t) {
-            Log.w(TAG, "shade bar install failed", t);
-        }
+        // v4.54：控制中心定制功能已移除，控制中心保持系统默认（不再替换状态栏行/隐藏原生行/120Hz）。
         // 远程偏好变化（Conf.refresh 做 diff 后通知）：只对影响缓存字段的 key 触发即时重载。
         Conf.subscribe(key -> {
             if (isLiveKey(key)) scheduleLiveApply();

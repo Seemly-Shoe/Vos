@@ -154,7 +154,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.53"
+private const val VERSION = "v4.54"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -525,7 +525,7 @@ private fun Shell() {
         onDismissRequest = { restartAsk = false },
         placement = CouiDialogPlacement.Center,
         title = "重启系统界面？",
-        message = "软重启：先保持控制中心插件进程存活，再重启状态栏所在的系统界面，让它重新绑定插件；不是重启手机，不会清除数据。屏幕会闪一下，几秒后恢复。",
+        message = "只重启状态栏所在的系统界面，不是重启手机，也不会清除任何数据。屏幕会闪一下，几秒后自动恢复。",
         confirmAction = CouiDialogAction(
             text = "重启",
             onClick = {
@@ -1292,12 +1292,6 @@ private fun FeaturesPage(
     // 状态栏用库里自带的电池；原子岛与歌词用自绘线稿（同一套规格：1.75 线宽、圆头端点、无填充）
     val entries = listOf(
         FeatureEntry("状态栏", "总开关、时钟、电池字重与额外图标", CouiIcons.Filled.Battery, Detail.StatusBar),
-        FeatureEntry(
-            "控制中心",
-            "工具栏、音乐卡片、七合一与系统控制中心定制",
-            ImageVector.vectorResource(R.drawable.ic_set_12_sliders),
-            Detail.ControlCenter,
-        ),
         FeatureEntry("原子岛样式", "玻璃材质、形状跟随与高级参数", ImageVector.vectorResource(R.drawable.ic_ui_island), Detail.Island),
         FeatureEntry("原子岛歌词", "左右显示、版式、滚动与切换动画", ImageVector.vectorResource(R.drawable.ic_ui_lyrics), Detail.Lyrics),
         FeatureEntry("原子岛通知", "消息、取件码、通话与充电上岛", CouiIcons.Filled.Bell, Detail.NotifyIsland),
@@ -3295,7 +3289,7 @@ private fun SettingsPage(
     Group(title = "工具", colors = colors) {
         LinkRow(
             title = "重启系统界面",
-            summary = if (checking) "正在检查 root 权限…" else "软重启系统界面并重新绑定控制中心插件，不重启手机；控制中心改动不生效点这里",
+            summary = if (checking) "正在检查 root 权限…" else "只重启系统界面，不重启手机；状态栏没刷新时点这里",
             onClick = onRestart,
         )
         Divider()
@@ -3506,29 +3500,7 @@ private suspend fun hasRoot(): Boolean = withContext(Dispatchers.IO) {
 
 private fun restartSystemUi() {
     try {
-        // v4.53 正常的软重启：
-        // 1) 重启前用启动服务循环保持控制中心插件主进程（com.vivo.systemuiplugin）存活（am startservice 单次后进程会退出）
-        // 2) 结束 SystemUI，让它启动时重新绑定插件；插件被 bound 后就不再退出
-        // 3) 不杀插件、不重启手机；全过程写 restart-diag.log
-        val log = "/sdcard/Download/DSH-Go/iOSBar/restart-diag.log"
-        val cmd = "mkdir -p /sdcard/Download/DSH-Go/iOSBar; " +
-            "echo \"=== restart \$(date) ===\" >> ${log}; " +
-            "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; " +
-            "echo \"-- keep plugin alive loop --\" >> ${log}; " +
-            "(for i in 1 2 3 4 5 6 7 8; do " +
-            "am startservice -n com.vivo.systemuiplugin/com.vivo.systemuiplugin.systemui.qs.VivoQSCenterPluginImpl >/dev/null 2>&1; " +
-            "am startservice -n com.vivo.systemuiplugin/com.vivo.systemuiplugin.systemui.qs.VivoQSFragment >/dev/null 2>&1; " +
-            "sleep 0.7; done) & " +
-            "sleep 1; echo \"-- after plugin start --\" >> ${log}; " +
-            "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; " +
-            "for p in /proc/[0-9]*; do " +
-            "c=\$(tr '\\000' ' ' < \$p/cmdline 2>/dev/null); n=\$(cat \$p/comm 2>/dev/null); " +
-            "case \"\$c\" in *:island*|*com.vivo.systemuiplugin*) continue;; esac; " +
-            "case \"\$c \$n\" in *com.android.systemui*|*com.android.syst*) " +
-            "echo \"kill \${p#/proc/}: \$c | \$n\" >> ${log}; kill -9 \${p#/proc/} 2>/dev/null;; esac; done; " +
-            "sleep 4; echo \"after:\" >> ${log}; " +
-            "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; true"
-        Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+        Runtime.getRuntime().exec(arrayOf("su", "-c", "kill -9 $(pidof com.android.systemui)"))
     } catch (ignored: Throwable) {
     }
 }
