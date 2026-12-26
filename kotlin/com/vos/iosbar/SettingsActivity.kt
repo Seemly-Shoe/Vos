@@ -154,7 +154,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.52"
+private const val VERSION = "v4.53"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -167,8 +167,6 @@ class SettingsActivity : ComponentActivity() {
         // 界面首帧就会读通知岛的设置（主页的开关状态），必须在 setContent 之前初始化，
         // 否则 NotifySettings.prefs() 还是 null，直接空指针崩。
         NotifySettings.init(this)
-        // 打开设置时自动尝试拉起控制中心插件主进程（不重启 SystemUI/手机；供临时 root 仅能软重启的环境恢复插件 hooks）
-        autoStartCcPlugin()
         setContent {
             CouiTheme(darkTheme = isSystemInDarkTheme()) {
                 ProvideCouiMenuBackdrop { source ->
@@ -527,7 +525,7 @@ private fun Shell() {
         onDismissRequest = { restartAsk = false },
         placement = CouiDialogPlacement.Center,
         title = "重启系统界面？",
-        message = "软重启：先拉起控制中心插件进程（com.vivo.systemuiplugin），再重启状态栏所在的系统界面，不是重启手机，不会清除数据。屏幕会闪一下，几秒后恢复。",
+        message = "软重启：先保持控制中心插件进程存活，再重启状态栏所在的系统界面，让它重新绑定插件；不是重启手机，不会清除数据。屏幕会闪一下，几秒后恢复。",
         confirmAction = CouiDialogAction(
             text = "重启",
             onClick = {
@@ -3297,7 +3295,7 @@ private fun SettingsPage(
     Group(title = "工具", colors = colors) {
         LinkRow(
             title = "重启系统界面",
-            summary = if (checking) "正在检查 root 权限…" else "软重启：拉起控制中心插件进程并重启系统界面，不重启手机；控制中心改动不生效点这里",
+            summary = if (checking) "正在检查 root 权限…" else "软重启系统界面并重新绑定控制中心插件，不重启手机；控制中心改动不生效点这里",
             onClick = onRestart,
         )
         Divider()
@@ -3506,50 +3504,29 @@ private suspend fun hasRoot(): Boolean = withContext(Dispatchers.IO) {
     }
 }
 
-private var pluginAutoTried = false
-
-/** v4.52：打开设置时自动拉起 com.vivo.systemuiplugin 主进程（不重启任何进程/系统），结果写 plugin-start.log。 */
-private fun autoStartCcPlugin() {
-    if (pluginAutoTried) return
-    pluginAutoTried = true
-    Thread {
-        try {
-            val log = "/sdcard/Download/DSH-Go/iOSBar/plugin-start.log"
-            val cmd = "mkdir -p /sdcard/Download/DSH-Go/iOSBar; " +
-                "echo \"=== auto \$(date) ===\" >> ${log}; " +
-                "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; " +
-                "echo \"-- start provider --\" >> ${log}; " +
-                "(content query --uri content://com.vivo.systemuiplugin/ 2>&1 | head -3 >> ${log}) & " +
-                "(am startservice -n com.vivo.systemuiplugin/com.vivo.systemuiplugin.systemui.qs.VivoQSCenterPluginImpl 2>&1 | head -2 >> ${log}) & " +
-                "(am startservice -n com.vivo.systemuiplugin/com.vivo.systemuiplugin.systemui.qs.VivoQSFragment 2>&1 | head -2 >> ${log}) & " +
-                "sleep 2; echo \"-- after --\" >> ${log}; " +
-                "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; true"
-            ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start().waitFor()
-        } catch (_: Throwable) {
-        }
-    }.start()
-}
-
 private fun restartSystemUi() {
     try {
-        // 只软重启：不杀控制中心插件主进程（杀了不会自动回来，且临时 root 不能重启手机）。
-        // 先通过插件导出的 SystemUIProvider 把 com.vivo.systemuiplugin 主进程拉起来（加载新模块），
-        // 再重启 SystemUI 让它重新绑定插件；并写诊断日志便于核对。
+        // v4.53 正常的软重启：
+        // 1) 重启前用启动服务循环保持控制中心插件主进程（com.vivo.systemuiplugin）存活（am startservice 单次后进程会退出）
+        // 2) 结束 SystemUI，让它启动时重新绑定插件；插件被 bound 后就不再退出
+        // 3) 不杀插件、不重启手机；全过程写 restart-diag.log
         val log = "/sdcard/Download/DSH-Go/iOSBar/restart-diag.log"
         val cmd = "mkdir -p /sdcard/Download/DSH-Go/iOSBar; " +
             "echo \"=== restart \$(date) ===\" >> ${log}; " +
             "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; " +
-            "echo \"-- start plugin provider --\" >> ${log}; " +
-            "(content query --uri content://com.vivo.systemuiplugin/ 2>&1 | head -3 >> ${log}) & " +
-            "(am startservice -n com.vivo.systemuiplugin/com.vivo.systemuiplugin.systemui.qs.VivoQSCenterPluginImpl 2>&1 | head -2 >> ${log}) & " +
-            "sleep 2; echo \"-- after plugin start --\" >> ${log}; " +
+            "echo \"-- keep plugin alive loop --\" >> ${log}; " +
+            "(for i in 1 2 3 4 5 6 7 8; do " +
+            "am startservice -n com.vivo.systemuiplugin/com.vivo.systemuiplugin.systemui.qs.VivoQSCenterPluginImpl >/dev/null 2>&1; " +
+            "am startservice -n com.vivo.systemuiplugin/com.vivo.systemuiplugin.systemui.qs.VivoQSFragment >/dev/null 2>&1; " +
+            "sleep 0.7; done) & " +
+            "sleep 1; echo \"-- after plugin start --\" >> ${log}; " +
             "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; " +
             "for p in /proc/[0-9]*; do " +
             "c=\$(tr '\\000' ' ' < \$p/cmdline 2>/dev/null); n=\$(cat \$p/comm 2>/dev/null); " +
             "case \"\$c\" in *:island*|*com.vivo.systemuiplugin*) continue;; esac; " +
             "case \"\$c \$n\" in *com.android.systemui*|*com.android.syst*) " +
             "echo \"kill \${p#/proc/}: \$c | \$n\" >> ${log}; kill -9 \${p#/proc/} 2>/dev/null;; esac; done; " +
-            "sleep 1; echo \"after:\" >> ${log}; " +
+            "sleep 4; echo \"after:\" >> ${log}; " +
             "ps -A 2>/dev/null | grep -iE 'systemui|vivo.system' >> ${log} 2>/dev/null; true"
         Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
     } catch (ignored: Throwable) {
