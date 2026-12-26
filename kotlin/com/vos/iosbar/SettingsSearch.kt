@@ -143,6 +143,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
 
     // ---------- 控制中心 ----------
     e("控制中心定制", "在系统控制中心基础上定制工具栏、音乐卡片与七合一；关闭后恢复系统默认控制中心（仍显示仿 iOS 状态栏）", SearchTarget.ControlCenter, "qs_custom_v2 控制中心 总开关 control center 定制"),
+    e("控制中心布局", "控制中心主布局：Alone 风格（仿 iOS）或系统原生玻璃；默认 Alone 风格（仿 iOS）", SearchTarget.ControlCenter, "cc_layout 控制中心 布局 alone 仿 iOS 原生 玻璃 native layout"),
     e("原生磁贴玻璃卡片", "把系统原生控制中心磁贴改成 iOS 玻璃圆角卡片（激活蓝 / 未激活玻璃白）；关闭恢复原生样式", SearchTarget.ControlCenter, "cc_native_glass 控制中心设置 磁贴 玻璃 卡片 glass 原生"),
     e("玻璃样式", "原生磁贴卡片的材质：玻璃白 / 更清透的磨砂 / 更柔和的柔光", SearchTarget.ControlCenter, "cc_glass_style 控制中心设置 磁贴 玻璃样式 清透磨砂 柔光玻璃 玻璃白 glass style"),
     e("磁贴圆角", "原生磁贴玻璃卡片的圆角大小（16–30 dp，默认 22）", SearchTarget.ControlCenter, "cc_glass_radius 控制中心设置 磁贴 圆角 radius"),

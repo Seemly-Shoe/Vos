@@ -15,6 +15,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
@@ -45,6 +46,7 @@ import android.telephony.TelephonyManager;
 import android.util.DisplayMetrics;
 import android.view.Display;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
@@ -74,6 +76,11 @@ final class IosCC {
     private static final long BACKDROP_CACHE_MS = 1500L;
     private static final long BACKDROP_WAIT_MS = 85L;
     private static final int BACKDROP_BASE_W = 720;
+    // v4.38：真实屏幕截屏背景（Alone 的模糊底）
+    private static final long SCREEN_CACHE_MS = 1500L;
+    private static final long SCREEN_WAIT_MS = 55L;
+    private static final long SCREEN_OPEN_RESET_MS = 8000L;
+    private static final int SCREEN_BASE_W = 160;
     private static final String[] WEEKDAYS = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
     private static final String[] LUNAR_MONTHS = {"正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"};
 
@@ -83,6 +90,11 @@ final class IosCC {
     private final Map<String, Long> logAt = new HashMap<>();
     private final ExecutorService backdropExec = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "IosCC-backdrop");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService screenExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "IosCC-screen");
         t.setDaemon(true);
         return t;
     });
@@ -134,6 +146,16 @@ final class IosCC {
     private volatile long backdropOutAt;
     private volatile long backdropFailAt;
     private volatile boolean backdropOkLogged;
+    // v4.38 screen backdrop (early shade capture)
+    private volatile Bitmap screenBackdrop;
+    private volatile long screenBackdropAt;
+    private volatile boolean screenAttempted;
+    private volatile long screenAttemptAt;
+    private volatile Future<Bitmap> screenJob;
+    private volatile int screenJobGen = -1;
+    private volatile int screenGen;
+    private volatile long screenFailAt;
+    private static volatile Object sWindowManager;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -727,6 +749,288 @@ final class IosCC {
     }
 
     // ---------------- v4.34 backdrop ----------------
+    /**
+     * v4.38：QShadeBar tick 在下拉早期（0.015..0.35）调用，触发一次真实屏幕截屏。
+     * 不启动轮询、不阻塞主线程；结果由 {@link #captureBackdrop(int)} 优先返回，失败回退壁纸。
+     */
+    static void noteShade(Context ctx, float mf) {
+        try {
+            if (ctx == null) return;
+            IosCC i = get(ctx);
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                i.noteShade(mf);
+            } else {
+                i.main.post(() -> {
+                    try {
+                        i.noteShade(mf);
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 包内可直接调用；主线程执行（非主线程会 post 到主线程）。 */
+    void noteShade(float mf) {
+        try {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                final float f = mf;
+                main.post(() -> {
+                    try {
+                        noteShade(f);
+                    } catch (Throwable ignored) {
+                    }
+                });
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (mf <= 0.004f) {
+                // 控制中心已收起：下次打开重新抓一次真实屏幕（旧图不跨次复用）。
+                if (screenAttempted || screenBackdrop != null || screenJob != null) {
+                    screenAttempted = false;
+                    screenGen++;
+                    screenBackdrop = null;
+                    screenBackdropAt = 0;
+                    screenJob = null;
+                    screenJobGen = -1;
+                }
+                return;
+            }
+            if (!(mf >= 0.015f && mf <= 0.35f)) return;
+            if (screenAttempted) {
+                if (now - screenAttemptAt > SCREEN_OPEN_RESET_MS) {
+                    // 兜底：QShadeBar 未在收起时调用 noteShade 的情况，避免后续打开永远不抓屏。
+                    screenAttempted = false;
+                    screenGen++;
+                    screenBackdrop = null;
+                    screenBackdropAt = 0;
+                    screenJob = null;
+                    screenJobGen = -1;
+                } else {
+                    return;
+                }
+            }
+            if (now - screenFailAt < 1200L) return;
+            screenAttempted = true;
+            screenAttemptAt = now;
+            screenFailAt = 0;
+            final int gen = screenGen;
+            screenJobGen = gen;
+            try {
+                screenJob = screenExec.submit(() -> {
+                    try {
+                        return captureScreenSmall();
+                    } catch (Throwable t) {
+                        if (t instanceof Exception) throw (Exception) t;
+                        throw new RuntimeException(t);
+                    }
+                });
+                logRate("note-shade", "noteShade mf=" + (Math.round(mf * 100f) / 100f)
+                        + " -> screen capture");
+            } catch (Throwable t) {
+                screenJob = null;
+                screenJobGen = -1;
+                screenFailAt = now;
+                logRate("backdrop-screen-err", "backdrop screen err submit " + brief(t));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 消费/等待早期截屏任务（主线程最多等 {@link #SCREEN_WAIT_MS} ms）。
+     * 成功存到 screenBackdrop；失败/超时/过期返回 null，由 captureBackdrop 回退壁纸。
+     */
+    private Bitmap awaitScreenBackdrop(long now) {
+        Future<Bitmap> f = screenJob;
+        if (f == null) return null;
+        int gen = screenJobGen;
+        try {
+            Bitmap b;
+            if (f.isDone()) {
+                b = f.get();
+            } else {
+                b = f.get(SCREEN_WAIT_MS, TimeUnit.MILLISECONDS);
+            }
+            if (b != null) {
+                screenJob = null;
+                screenJobGen = -1;
+                if (gen == screenGen && screenAttempted) {
+                    storeScreenBackdrop(b, now);
+                    return b;
+                }
+                return null;
+            }
+            if (f.isDone()) {
+                screenJob = null;
+                screenJobGen = -1;
+                screenFailAt = now;
+                logRate("backdrop-screen-err", "backdrop screen err null");
+            }
+        } catch (TimeoutException te) {
+            // 截屏还在进行，保持 screenJob 供下次（或下次打开）消费；本次先回退壁纸。
+            return null;
+        } catch (Throwable t) {
+            screenJob = null;
+            screenJobGen = -1;
+            screenFailAt = now;
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            logRate("backdrop-screen-err", "backdrop screen err " + brief(cause));
+        }
+        return null;
+    }
+
+    private void storeScreenBackdrop(Bitmap b, long now) {
+        screenBackdrop = b;
+        screenBackdropAt = now;
+        screenFailAt = 0;
+        logRate("backdrop-src-screen", "backdrop src=screen " + b.getWidth() + "x" + b.getHeight());
+    }
+
+    /** 工作线程：把全屏截屏降到 160 宽（保持屏幕比例）后返回；异常由主线程记日志。 */
+    private Bitmap captureScreenSmall() throws Throwable {
+        Bitmap raw = captureScreenRaw();
+        if (raw == null) return null;
+        try {
+            int sw = raw.getWidth();
+            int sh = raw.getHeight();
+            if (sw <= 0 || sh <= 0) {
+                try { raw.recycle(); } catch (Throwable ignored) {
+                }
+                return null;
+            }
+            int bw = Math.min(SCREEN_BASE_W, sw);
+            int bh = Math.max(1, Math.round(bw * (float) sh / (float) sw));
+            Bitmap out = Bitmap.createScaledBitmap(raw, bw, bh, true);
+            if (out != raw) {
+                try { raw.recycle(); } catch (Throwable ignored) {
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            try { raw.recycle(); } catch (Throwable ignored) {
+            }
+            throw t;
+        }
+    }
+
+    /**
+     * v4.38：同步截当前屏幕（全屏 raw）。在工作线程调用。
+     * 首选 SystemUI 的 ImageCaptureImpl.captureDisplay(int, null)（它内部走 IWindowManager +
+     * ScreenCaptureInternal.createSyncCaptureListener，SystemUI 有 READ_FRAME_BUFFER/CAPTURE_BLACKOUT_CONTENT）；
+     * 失败再直接反射 ScreenCaptureInternal 链路。都需要 hidden `WindowManagerGlobal.getWindowManagerService()`。
+     */
+    private Bitmap captureScreenRaw() throws Throwable {
+        Object iwm = windowManagerService();
+        if (iwm == null) throw new IllegalStateException("IWindowManager null");
+        Throwable first = null;
+        try {
+            ClassLoader cl = c != null ? c.getClassLoader() : null;
+            if (cl == null) cl = IosCC.class.getClassLoader();
+            Class<?> ic;
+            try {
+                ic = Class.forName("com.android.systemui.screenshot.ImageCaptureImpl", false, cl);
+            } catch (Throwable t) {
+                ic = Class.forName("com.android.systemui.screenshot.ImageCaptureImpl");
+            }
+            Constructor<?> ctor = null;
+            for (Constructor<?> k : ic.getDeclaredConstructors()) {
+                if (k.getParameterCount() == 2) {
+                    ctor = k;
+                    break;
+                }
+            }
+            if (ctor == null) throw new NoSuchMethodException("ImageCaptureImpl ctor");
+            ctor.setAccessible(true);
+            // 第二参是 CoroutineDispatcher，但 captureDisplay 同步路径不用它；传 null。
+            Object inst = ctor.newInstance(iwm, null);
+            Method m = ic.getMethod("captureDisplay", int.class, Rect.class);
+            m.setAccessible(true);
+            Object r = m.invoke(inst, Integer.valueOf(Display.DEFAULT_DISPLAY), null);
+            if (r instanceof Bitmap) return (Bitmap) r;
+            if (r == null) first = new IllegalStateException("captureDisplay null");
+        } catch (Throwable t) {
+            first = t;
+        }
+        try {
+            Bitmap b = captureScreenRawDirect(iwm);
+            if (b != null) return b;
+        } catch (Throwable t) {
+            if (first == null) first = t;
+        }
+        if (first != null) throw first;
+        return null;
+    }
+
+    /** 兜底：直接走 IWindowManager.captureDisplay + ScreenCaptureInternal 同步 listener。 */
+    private Bitmap captureScreenRawDirect(Object iwm) throws Throwable {
+        Class<?> sci = Class.forName("android.window.ScreenCaptureInternal");
+        Object listener = sci.getMethod("createSyncCaptureListener").invoke(null);
+        if (listener == null) return null;
+        Class<?> builderCls = Class.forName("android.window.ScreenCaptureInternal$CaptureArgs$Builder");
+        Object builder = builderCls.getDeclaredConstructor().newInstance();
+        Object args = builderCls.getMethod("build").invoke(builder);
+        Class<?> argsCls = Class.forName("android.window.ScreenCaptureInternal$CaptureArgs");
+        Class<?> listenerCls = Class.forName("android.window.ScreenCaptureInternal$ScreenCaptureListener");
+        Method cap = Class.forName("android.view.IWindowManager")
+                .getMethod("captureDisplay", int.class, argsCls, listenerCls);
+        cap.setAccessible(true);
+        cap.invoke(iwm, Integer.valueOf(Display.DEFAULT_DISPLAY), args, listener);
+        Object buffer = listener.getClass().getMethod("getBuffer").invoke(listener);
+        if (buffer == null) return null;
+        Method asBitmap = buffer.getClass().getMethod("asBitmap");
+        asBitmap.setAccessible(true);
+        Object b = asBitmap.invoke(buffer);
+        return b instanceof Bitmap ? (Bitmap) b : null;
+    }
+
+    private static Object windowManagerService() throws Throwable {
+        Object cached = sWindowManager;
+        if (cached != null) return cached;
+        Throwable first = null;
+        try {
+            Class<?> wmg = Class.forName("android.view.WindowManagerGlobal");
+            Method gm = wmg.getMethod("getWindowManagerService");
+            gm.setAccessible(true);
+            Object r = gm.invoke(null);
+            if (r != null) {
+                sWindowManager = r;
+                return r;
+            }
+        } catch (Throwable t) {
+            first = t;
+        }
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            Method gs = sm.getMethod("getService", String.class);
+            gs.setAccessible(true);
+            Object binder = gs.invoke(null, "window");
+            if (binder != null) {
+                Class<?> stub = Class.forName("android.view.IWindowManager$Stub");
+                Method as = stub.getMethod("asInterface", Class.forName("android.os.IBinder"));
+                as.setAccessible(true);
+                Object r = as.invoke(null, binder);
+                if (r != null) {
+                    sWindowManager = r;
+                    return r;
+                }
+            }
+        } catch (Throwable t) {
+            if (first == null) first = t;
+        }
+        if (first != null) throw first;
+        throw new IllegalStateException("IWindowManager unavailable");
+    }
+
+    private static String brief(Throwable t) {
+        if (t == null) return "null";
+        String m = t.getMessage();
+        if (m == null) m = "";
+        if (m.length() > 80) m = m.substring(0, 80);
+        return t.getClass().getSimpleName() + (m.isEmpty() ? "" : ":" + m);
+    }
+
     private void prewarmBackdrop() {
         try {
             long now = SystemClock.uptimeMillis();
@@ -811,7 +1115,7 @@ final class IosCC {
         backdropJob = null;
         if (!backdropOkLogged) {
             backdropOkLogged = true;
-            logRate("backdrop-ok", "backdrop wallpaper " + b.getWidth() + "x" + b.getHeight());
+            logRate("backdrop-ok", "backdrop src=wallpaper " + b.getWidth() + "x" + b.getHeight());
         }
     }
 
@@ -1603,6 +1907,48 @@ final class IosCC {
         }
         later();
     }
+    /** v4.38 Alone 深色/对比圆钮：best-effort 切换系统深色模式（UiModeManager），失败 toast。 */
+    void toggleDarkMode() {
+        try {
+            boolean dark = false;
+            try {
+                dark = (c.getResources().getConfiguration().uiMode
+                        & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                        == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            } catch (Throwable ignored) {
+            }
+            boolean target = !dark;
+            Object um = c.getSystemService(Context.UI_MODE_SERVICE);
+            if (um == null) {
+                logRate("dark-mode", "no UiModeManager");
+                toast("无法切换深色模式");
+                return;
+            }
+            try {
+                Method m = um.getClass().getMethod("setApplicationNightMode", int.class);
+                m.invoke(um, target ? 2 : 1); // MODE_NIGHT_YES=2 / NO=1
+                logRate("dark-mode", "setApplicationNightMode -> " + target);
+                later();
+                return;
+            } catch (Throwable t) {
+                logRate("dark-mode", "setApplicationNightMode fail " + t.getClass().getSimpleName());
+            }
+            try {
+                Method m = um.getClass().getMethod("setNightMode", int.class);
+                m.invoke(um, target ? 2 : 1);
+                logRate("dark-mode", "setNightMode -> " + target);
+                later();
+                return;
+            } catch (Throwable t) {
+                logRate("dark-mode", "setNightMode fail " + t.getClass().getSimpleName());
+            }
+            toast("无法切换深色模式");
+        } catch (Throwable t) {
+            logRate("dark-mode", "toggle err " + t);
+            toast("无法切换深色模式");
+        }
+    }
+
     /** 电源键（顶部右侧 ⏻）：打开系统电源菜单。 */
     void showPowerMenu() {
         try {
@@ -1641,6 +1987,24 @@ final class IosCC {
         try {
             int want = maxWidth <= 0 ? BACKDROP_BASE_W : Math.min(maxWidth, 2048);
             long now = SystemClock.uptimeMillis();
+            // v4.38：优先返回早期屏幕截屏（Alone 的真实桌面/屏幕模糊底）。
+            Bitmap screen = screenBackdrop;
+            if (screen != null && (screen.isRecycled() || now - screenBackdropAt >= SCREEN_CACHE_MS)) {
+                screenBackdrop = null;
+                screenBackdropAt = 0;
+                screen = null;
+            }
+            if (screen == null) screen = awaitScreenBackdrop(now);
+            if (screen != null && !screen.isRecycled()) {
+                int sw = screen.getWidth();
+                if (sw > 0 && sw <= want) return screen;
+                if (sw > 0) {
+                    int sh = Math.max(1, Math.round(screen.getHeight() * (float) want / (float) sw));
+                    Bitmap sOut = Bitmap.createScaledBitmap(screen, want, sh, true);
+                    if (sOut != null) return sOut;
+                }
+            }
+            // 兜底：壁纸
             Bitmap base = backdropBase;
             boolean baseFresh = base != null && !base.isRecycled() && now - backdropBaseAt < BACKDROP_CACHE_MS;
             Bitmap out = backdropOut;
@@ -1652,7 +2016,10 @@ final class IosCC {
             if (!baseFresh) {
                 if (base == null || base.isRecycled()) {
                     base = waitBackdropBase(now);
-                    if (base == null || base.isRecycled()) return null;
+                    if (base == null || base.isRecycled()) {
+                        logRate("backdrop-null", "backdrop src=null");
+                        return null;
+                    }
                 } else {
                     // 过期缓存先照常返回（避免掉帧），同时后台刷新；下次拿到新壁纸。
                     prewarmBackdrop();
@@ -1660,7 +2027,10 @@ final class IosCC {
                     if (nb != null && !nb.isRecycled()) base = nb;
                 }
             }
-            if (base == null || base.isRecycled()) return null;
+            if (base == null || base.isRecycled()) {
+                logRate("backdrop-null", "backdrop src=null");
+                return null;
+            }
             int bw = base.getWidth();
             if (bw <= want) {
                 backdropOut = base;
@@ -1677,6 +2047,7 @@ final class IosCC {
             return out;
         } catch (Throwable t) {
             logRate("backdrop", "capture err " + t);
+            logRate("backdrop-null", "backdrop src=null");
             return null;
         }
     }

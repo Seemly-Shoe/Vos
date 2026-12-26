@@ -49,8 +49,9 @@ import io.github.libxposed.api.XposedModule;
  *   <li>最顶部 (0,0) 不再叠任何 overlay（恢复 v4.22 顶部行为）；
  *   <li>显示条件不变：enabled + qs_custom_v2（provider，1.5s 缓存，默认 true）+ QS 展开 + 非熄屏；
  *   <li>overlay 共享主状态栏的 StatusState/StatusCollector；tint 固定白（fg=0xFFFFFFFF, dark=false）。
- *   <li>v4.35（用户选 B）起不再显示自绘 IosControlCenterView：回到真实 vivo 控制中心，本 overlay 只替换
- *       QS 行位置的状态栏；真实 CC 展开期间尝试给窗口设 preferredRefreshRate=120，收起恢复。
+ *   <li>v4.35（用户选 B）起默认回到真实 vivo 原生控制中心，本 overlay 只替换 QS 行位置的状态栏；
+ *       v4.38 起 cc_layout=alone（默认）改为显示 Alone 全屏 IosControlCenterView（不显示行 overlay）；
+ *       cc_layout=native 或 qs_custom_v2=false 保持行 overlay + 隐藏原生行；展开期间尝试 120Hz，收起恢复。
  * </ul>
  */
 final class QShadeBar {
@@ -68,7 +69,7 @@ final class QShadeBar {
     private static final String RES_HEADER = "qs_header";
     private static final int BTN_EDIT = 0x770b0a4a;
     private static final int BTN_POWER = 0x770b0a4f;
-    private static final long PROVIDER_CACHE_MS = 1500L;
+    private static final long PROVIDER_CACHE_MS = 1200L;
     // overlay 显示：未显示时展开比例 >= 0.985 才显示；已显示时收起 < 0.90 就隐藏。
     // 原生行在 keepHidden 期间始终隐藏（不恢复），所以提前隐藏 overlay 不会露出 vivo 行；
     // 避免旧值 0.004 让仿 iOS 状态栏在真实 CC 视觉收起后仍悬在顶部、随后突然消失（闪/残留）。
@@ -117,6 +118,11 @@ final class QShadeBar {
     private IosControlCenterView ccView;
     private boolean ccShown;
     private boolean iosModeOn;
+    // v4.38 Alone 布局：provider cc_layout 默认 "alone"；native = v4.37 行 overlay + header
+    private String ccLayout = "alone";
+    private String loggedLayout = "";
+    private boolean lastAloneLogged;
+    private boolean noteShadeErrLogged;
     // v4.35 控制中心展开 120Hz：只改系统窗口 LP.preferredRefreshRate；不支持/失败则放弃并只记一次日志
     private boolean hzApplied;
     private boolean hzSkip;
@@ -390,10 +396,9 @@ final class QShadeBar {
             // qs_custom_v2=false 时系统默认控制中心仍显示我们的状态栏（行位置 overlay），但不启用全屏仿 iOS 面板。
             customOn = true;
         }
-        // v4.35 紧急回退（用户选 B）：不再使用自绘全屏 IosControlCenterView，回到真实 vivo 原生控制中心；
-        // 这里恒 false，强制始终走“QS 行位置 overlay + 隐藏原生行”分支（qs_custom_v2=true/false 都走行 overlay；
-        // enabled=false 仍恢复原生）。IosControlCenterView 保留但不再 attach/show。
-        boolean iosMode = false;
+        // v4.38：cc_layout=alone（默认）且真实参考 CC + qs_custom_v2 开 → 全屏 Alone 视图（不显示行 overlay）；
+        // cc_layout=native 或 qs_custom_v2=false → v4.37 行 overlay 逻辑；enabled=false 恢复原生。
+        boolean iosMode = customOn && qs && "alone".equals(ccLayout);
         iosModeOn = iosMode;
         if (!iosMode) hideIos();
         if (customOn) {
@@ -456,7 +461,29 @@ final class QShadeBar {
             }
         }
 
-        if (customOn && visible) {
+        // v4.38 真实屏幕背景预抓：每 tick（含 mf<=0.004 清缓存/代际）通知 IosCC；不等 onShown/start()。
+        try {
+            Context hc = host != null ? host.getContext() : context();
+            if (hc != null) IosCC.noteShade(hc, mf);
+        } catch (Throwable t) {
+            if (!noteShadeErrLogged) {
+                noteShadeErrLogged = true;
+                try {
+                    IslandGlass.always("shadebar noteShade err " + t.getClass().getSimpleName());
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        if (customOn && iosMode) {
+            // Alone：不显示/不 attach IosBarView 行 overlay；显示全屏 IosControlCenterView（z3900，host MATCH_PARENT）。
+            if (overlay != null && overlay.getVisibility() != View.GONE) {
+                overlay.setVisibility(View.GONE);
+            }
+            if (visible && host instanceof ViewGroup) {
+                showIos((ViewGroup) host);
+            }
+        } else if (customOn && visible) {
             if (overlay == null) createOverlay(host.getContext());
             IosBarView b = overlay;
             if (b == null) {
@@ -498,7 +525,7 @@ final class QShadeBar {
             } else {
                 // overlay 不显示（收起 <0.90 / 下拉未到 0.985 / 熄屏 / 行缺失）：overlay GONE，
                 // 但原生行继续保持隐藏（不调用 restoreHidden），所以不会闪出 vivo 状态栏。
-                if (lastVisible && now - lastRowHideLogAt > 1000L) {
+                if (!iosMode && lastVisible && now - lastRowHideLogAt > 1000L) {
                     lastRowHideLogAt = now;
                     try {
                         IslandGlass.always("shadebar row-overlay hide mf=" + round2(mf));
@@ -509,14 +536,27 @@ final class QShadeBar {
                 if (overlay != null && overlay.getVisibility() != View.GONE) {
                     overlay.setVisibility(View.GONE);
                 }
+                if (iosMode) hideIos();
                 enforceHidden();
             }
         }
 
-        // v4.36 header：仅“真实参考 CC(qs=true) + 开关 cc_native_header 开 + overlay 可见”时启用；
+        // v4.38 Alone 日志：显隐切换各一次 `shadebar alone show/hide mf=..`
+        boolean aloneNow = customOn && iosMode && visible;
+        if (aloneNow != lastAloneLogged) {
+            lastAloneLogged = aloneNow;
+            try {
+                IslandGlass.always("shadebar alone " + (aloneNow ? "show" : "hide")
+                        + " mf=" + round2(mf));
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // v4.36 header：仅“真实参考 CC(qs=true) + 开关 cc_native_header 开 + 行 overlay 可见（非 Alone）”时启用；
         // qs=false(系统默认 CC)、开关关、隐藏/收起/熄屏/关闭定制时恢复原时间/制式绘制。
         if (overlay != null) {
-            boolean hdrOn = customOn && visible && qs && Conf.flag("cc_native_header", true);
+            boolean hdrOn = customOn && visible && qs && !iosMode
+                    && Conf.flag("cc_native_header", true);
             if (hdrOn) applyIos26Header(overlay, host, now);
             else clearIos26Header(overlay, now);
         }
@@ -567,6 +607,13 @@ final class QShadeBar {
         if (enabled && loggedQsc != qs) {
             loggedQsc = qs;
             IslandGlass.always("shadebar qs_custom_v2=" + qs);
+        }
+        if (!ccLayout.equals(loggedLayout)) {
+            loggedLayout = ccLayout;
+            try {
+                IslandGlass.always("shadebar cc_layout=" + ccLayout);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -936,12 +983,21 @@ final class QShadeBar {
                 } else {
                     qsCustom = true;
                 }
+                String lay = null;
+                try {
+                    lay = b.getString("cc_layout");
+                } catch (Throwable ignored) {
+                }
+                ccLayout = (lay != null && "native".equalsIgnoreCase(lay.trim()))
+                        ? "native" : "alone";
             } else {
                 qsCustom = true;
+                ccLayout = "alone";
             }
         } catch (Throwable t) {
             qsCustomAt = now;
             qsCustom = true;
+            ccLayout = "alone";
         }
         return qsCustom;
     }

@@ -150,7 +150,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.37"
+private const val VERSION = "v4.38"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1348,12 +1348,14 @@ private fun FeaturesPage(colors: CouiPageColors, query: String, onOpen: (Detail)
  * 参考控制中心类经 CcSettingsProvider（authority com.vos.iosbar.controlcenter.set）读取
  * 本应用本地 SharedPreferences("settings")，所以这里直接读写同一份本地偏好（不走 Remote/config 组）。
  * 已不再提供控制中心样式切换；cc_style 等旧键仍保留在偏好与 provider 中供兼容读取。
+ * 控制中心主布局由 cc_layout 控制：默认 "alone"（Alone 风格/仿 iOS 布局），"native"（系统原生玻璃）。
  */
 @Composable
 private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var custom by remember { mutableStateOf(prefs.getBoolean("qs_custom_v2", true)) }
+    var ccLayout by remember { mutableStateOf(if (prefs.getString("cc_layout", "alone") == "native") "native" else "alone") }
     var toolbar by remember { mutableStateOf(prefs.getBoolean("qs_toolbar", true)) }
     var sevenOn by remember { mutableStateOf(prefs.getBoolean("qs_seven_on", true)) }
     var ios by remember { mutableStateOf(prefs.getBoolean("ios_interaction", true)) }
@@ -1367,7 +1369,7 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     Group(colors = colors) {
         SwitchRow(
             "控制中心定制",
-            "在系统控制中心基础上定制工具栏、音乐卡片与七合一；关闭后恢复系统默认控制中心（仍显示仿 iOS 状态栏）",
+            "默认 Alone 风格（仿 iOS 布局）；也可切到系统原生玻璃。关闭后恢复系统默认控制中心（仍显示仿 iOS 状态栏）",
             custom,
             ready,
         ) { v ->
@@ -1377,6 +1379,20 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Group(title = "控制中心设置", colors = colors) {
+        PickerRow(
+            title = "控制中心布局",
+            summary = "Alone 风格（仿 iOS）：顶部日期/运营商/状态、音乐卡、连接胶囊、玻璃滑块、圆钮网格、真实模糊背景；系统原生玻璃：原生磁贴/滑块玻璃化，保留原生网格",
+            valueText = if (ccLayout == "native") "系统原生玻璃" else "Alone 风格（仿 iOS）",
+            items = listOf(
+                CouiMenuItem(value = "alone", text = "Alone 风格（仿 iOS）", selected = ccLayout != "native"),
+                CouiMenuItem(value = "native", text = "系统原生玻璃", selected = ccLayout == "native"),
+            ),
+            enabled = ready && custom,
+        ) { v ->
+            prefs.edit().putString("cc_layout", v).apply()
+            ccLayout = v
+        }
+        Divider()
         SwitchRow(
             "原生磁贴玻璃卡片",
             "把系统原生控制中心磁贴改成 iOS 玻璃圆角卡片（激活蓝 / 未激活玻璃白）；关闭恢复原生样式",
@@ -1485,7 +1501,8 @@ private fun ControlCenterDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Footer(
-        text = "在真实系统控制中心基础上定制：右侧工具栏、七合一磁贴、iOS 互动效果与音乐卡片；"
+        text = "默认 Alone 风格（仿 iOS）：顶部日期/运营商/状态、音乐卡、连接胶囊、玻璃滑块、圆钮网格与真实模糊背景；"
+            + "切到「系统原生玻璃」则改为 vivo 原生网格的磁贴/滑块玻璃化，原生磁贴玻璃卡片等设置仍保留。"
             + "关闭「控制中心定制」后恢复系统默认控制中心，仍显示仿 iOS 状态栏。七合一编辑改完点「保存」后生效。",
         color = colors.summary,
     )

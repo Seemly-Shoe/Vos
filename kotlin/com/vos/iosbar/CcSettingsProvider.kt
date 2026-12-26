@@ -32,6 +32,7 @@ class CcSettingsProvider : ContentProvider() {
             putString("qs_seven_order", p.getString("qs_seven_order", "") ?: "")
             putString("qs_seven_disc_colors", p.getString("qs_seven_disc_colors", "") ?: "")
             putString("cc_style", p.getString("cc_style", "ios") ?: "ios")
+            putString("cc_layout", p.getString("cc_layout", "alone") ?: "alone")
         }
     }
 
