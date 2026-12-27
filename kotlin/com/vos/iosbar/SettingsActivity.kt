@@ -154,7 +154,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.54"
+private const val VERSION = "v4.55"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -496,8 +496,6 @@ private fun Shell() {
                     glassOn = glassOn,
                     lyricOn = lyricOn,
                     notifyOn = notifyOn,
-                    statusTick = statusTick,
-                    onRefreshNotify = { NotifySettings.refresh() },
                     onOpen = open,
                 )
                 Tab.Features -> FeaturesPage(
@@ -510,6 +508,8 @@ private fun Shell() {
                     colors = colors,
                     ready = ready,
                     checking = checking,
+                    statusTick = statusTick,
+                    onRefreshNotify = { NotifySettings.refresh() },
                     onRestart = askRestart,
                     onOpenProfile = { openProfile(context) },
                     onOpenLicenses = { open(Detail.Licenses) },
@@ -1195,8 +1195,6 @@ private fun HomePage(
     glassOn: Boolean,
     lyricOn: Boolean,
     notifyOn: Boolean,
-    statusTick: Int,
-    onRefreshNotify: () -> Unit,
     onOpen: (Detail) -> Unit,
 ) {
     Group(colors = colors) {
@@ -1211,7 +1209,7 @@ private fun HomePage(
             },
             summary = {
                 Text(
-                    text = if (ready) "框架服务已接上，设置会立即生效。" else "框架服务还没接上，稍候再看一眼。",
+                    text = if (ready) "仿 iOS 状态栏与原子岛玻璃，设置即时生效。" else "仿 iOS 状态栏与原子岛玻璃；框架服务还没接上，稍候再看一眼。",
                     kind = CouiTextKind.ItemSummary,
                     color = colors.summary,
                 )
@@ -1231,41 +1229,31 @@ private fun HomePage(
         )
     }
 
-    Group(title = "运行状态", colors = colors) {
-        StatusRow("模块", remember(statusTick) { NotifySettings.moduleText() }, remember(statusTick) { NotifySettings.serviceReady() })
-        Divider()
-        StatusRow("采集", remember(statusTick) { NotifySettings.sourceText() }, remember(statusTick) { NotifySettings.sourceOk() })
-        Divider()
-        StatusRow("显示", remember(statusTick) { NotifySettings.islandText() }, remember(statusTick) { NotifySettings.islandOk() })
-        Divider()
-        // 刷新是动作不是跳转，不画箭头
-        RowScaffold(title = "刷新状态", enabled = ready, onClick = onRefreshNotify)
-    }
-
-    Group(title = "功能状态", colors = colors) {
-        RowScaffold(title = "仿 iOS 状态栏", onClick = { onOpen(Detail.StatusBar) }) {
-            RowValue(if (barOn) "已开启" else "已关闭")
-            RowChevron()
-        }
-        Divider()
-        RowScaffold(title = "原子岛样式", onClick = { onOpen(Detail.Island) }) {
-            RowValue(if (glassOn) "已开启" else "已关闭")
-            RowChevron()
-        }
-        Divider()
-        RowScaffold(title = "原子岛歌词", onClick = { onOpen(Detail.Lyrics) }) {
-            RowValue(if (lyricOn) "已开启" else "已关闭")
-            RowChevron()
-        }
-        Divider()
-        RowScaffold(title = "原子岛通知", onClick = { onOpen(Detail.NotifyIsland) }) {
-            RowValue(if (notifyOn) "已开启" else "已关闭")
-            RowChevron()
+    val entries = featureEntries()
+    val states = listOf(barOn, glassOn, lyricOn, notifyOn)
+    val dividerIndent = CouiPageDefaults.rowPadding + CouiPageDefaults.iconSize + CouiPageDefaults.iconSpacing
+    Group(title = "功能总览", colors = colors) {
+        entries.forEachIndexed { index, entry ->
+            RowScaffold(
+                title = entry.title,
+                icon = {
+                    Glyph(
+                        vector = entry.icon,
+                        tint = colors.title,
+                        modifier = Modifier.size(CouiPageDefaults.iconSize),
+                    )
+                },
+                onClick = { onOpen(entry.detail) },
+            ) {
+                RowValue(if (states.getOrElse(index) { false }) "已开启" else "已关闭")
+                RowChevron()
+            }
+            if (index != entries.lastIndex) Divider(startIndent = dividerIndent)
         }
     }
 
     Footer(
-        text = "LSPosed 作用域勾选「系统界面」和「vivo 系统界面插件」。",
+        text = "在「功能」页调整各项设置；运行状态、备份与诊断在「设置」页。",
         color = colors.summary,
     )
 }
@@ -1279,6 +1267,35 @@ private data class FeatureEntry(
     val detail: Detail,
 )
 
+/** 主页总览与功能页共用同一份入口与说明，避免两处描述不一致。 */
+@Composable
+private fun featureEntries(): List<FeatureEntry> = listOf(
+    FeatureEntry(
+        "状态栏",
+        "时钟、两行时间、图标与缩放间距（含 VPN / 热点）",
+        CouiIcons.Filled.Battery,
+        Detail.StatusBar,
+    ),
+    FeatureEntry(
+        "原子岛样式",
+        "玻璃材质、形状跟随与高级参数",
+        ImageVector.vectorResource(R.drawable.ic_ui_island),
+        Detail.Island,
+    ),
+    FeatureEntry(
+        "原子岛歌词",
+        "左右显示、版式、滚动与切换动画",
+        ImageVector.vectorResource(R.drawable.ic_ui_lyrics),
+        Detail.Lyrics,
+    ),
+    FeatureEntry(
+        "原子岛通知",
+        "消息、取件码、通话与充电上岛",
+        CouiIcons.Filled.Bell,
+        Detail.NotifyIsland,
+    ),
+)
+
 /** 功能页搜索是否展开：只有「功能」页签有搜索。 */
 private fun tabs_searching(tab: Int, searching: Boolean): Boolean = tab == 1 && searching
 
@@ -1290,12 +1307,7 @@ private fun FeaturesPage(
     onOpenSetting: (SearchTarget, String) -> Unit,
 ) {
     // 状态栏用库里自带的电池；原子岛与歌词用自绘线稿（同一套规格：1.75 线宽、圆头端点、无填充）
-    val entries = listOf(
-        FeatureEntry("状态栏", "总开关、时钟、电池字重与额外图标", CouiIcons.Filled.Battery, Detail.StatusBar),
-        FeatureEntry("原子岛样式", "玻璃材质、形状跟随与高级参数", ImageVector.vectorResource(R.drawable.ic_ui_island), Detail.Island),
-        FeatureEntry("原子岛歌词", "左右显示、版式、滚动与切换动画", ImageVector.vectorResource(R.drawable.ic_ui_lyrics), Detail.Lyrics),
-        FeatureEntry("原子岛通知", "消息、取件码、通话与充电上岛", CouiIcons.Filled.Bell, Detail.NotifyIsland),
-    )
+    val entries = featureEntries()
     val needle = query.trim()
     val matches = entries.filter {
         needle.isEmpty() ||
@@ -1308,7 +1320,7 @@ private fun FeaturesPage(
         Column(Modifier.fillMaxWidth().padding(32.dp)) {
             Text(text = "没有匹配的功能或设置", kind = CouiTextKind.ItemTitle, color = colors.title)
             Text(
-                text = "换个关键词试试，例如「原子岛歌词」「时钟」，或键名「cc_glass_style」。",
+                text = "换个关键词试试，例如「原子岛歌词」「两行时间」「VPN」，或设置项名称。",
                 kind = CouiTextKind.ItemSummary,
                 color = colors.summary,
             )
@@ -2407,7 +2419,7 @@ private fun StatusDetail(colors: CouiPageColors, ready: Boolean) {
     Group(title = "两行时间", colors = colors) {
         SwitchRow(
             "两行时间",
-            "时间下方第二行显示电池温度 / 实时功耗（OriLab / HyperChanger 风格）；关闭恢复单行",
+            "时间下方第二行显示电池温度 / 实时功耗；关闭恢复单行",
             sbClock2Line,
             ready && enabled,
         ) { v ->
@@ -3277,6 +3289,8 @@ private fun SettingsPage(
     colors: CouiPageColors,
     ready: Boolean,
     checking: Boolean,
+    statusTick: Int,
+    onRefreshNotify: () -> Unit,
     onRestart: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenLicenses: () -> Unit,
@@ -3286,13 +3300,36 @@ private fun SettingsPage(
     var hideIcon by remember { mutableStateOf(isLauncherHidden(context)) }
     var debug by remember { mutableStateOf(Remote.flag("island_glass_debug", false)) }
 
-    Group(title = "工具", colors = colors) {
+    Group(title = "系统", colors = colors) {
         LinkRow(
             title = "重启系统界面",
             summary = if (checking) "正在检查 root 权限…" else "只重启系统界面，不重启手机；状态栏没刷新时点这里",
             onClick = onRestart,
         )
         Divider()
+        SwitchRow(
+            title = "隐藏桌面图标",
+            summary = "从桌面/抽屉移除 Vos；之后仍可从 LSPosed 管理器 → 模块 → 打开设置",
+            checked = hideIcon,
+        ) { v ->
+            setLauncherHidden(context, v)
+            hideIcon = v
+            if (v) onResult("已隐藏桌面图标", "之后可从 LSPosed 管理器 → 模块 → 打开设置。")
+        }
+    }
+
+    Group(title = "运行状态", colors = colors) {
+        StatusRow("模块", remember(statusTick) { NotifySettings.moduleText() }, remember(statusTick) { NotifySettings.serviceReady() })
+        Divider()
+        StatusRow("采集", remember(statusTick) { NotifySettings.sourceText() }, remember(statusTick) { NotifySettings.sourceOk() })
+        Divider()
+        StatusRow("显示", remember(statusTick) { NotifySettings.islandText() }, remember(statusTick) { NotifySettings.islandOk() })
+        Divider()
+        // 刷新是动作不是跳转，不画箭头
+        RowScaffold(title = "刷新状态", enabled = ready, onClick = onRefreshNotify)
+    }
+
+    Group(title = "配置", colors = colors) {
         LinkRow(
             title = "备份配置",
             summary = "把当前所有设置存成 JSON，放在手机 Download 目录",
@@ -3324,17 +3361,9 @@ private fun SettingsPage(
                 }
             },
         )
-        Divider()
-        SwitchRow(
-            title = "隐藏桌面图标",
-            summary = "从桌面/抽屉移除 Vos；之后仍可从 LSPosed 管理器 → 模块 → 打开设置",
-            checked = hideIcon,
-        ) { v ->
-            setLauncherHidden(context, v)
-            hideIcon = v
-            if (v) onResult("已隐藏桌面图标", "之后可从 LSPosed 管理器 → 模块 → 打开设置。")
-        }
-        Divider()
+    }
+
+    Group(title = "诊断与日志", colors = colors) {
         LinkRow(
             title = "所有文件访问权限",
             summary = if (Tools.storageReady()) "已授权：导出日志 / 备份 / 恢复可用"
@@ -3359,7 +3388,7 @@ private fun SettingsPage(
         Divider()
         SwitchRow(
             title = "记录诊断日志",
-            summary = "排查问题时再打开，平时不用管；开关和导出都在这里",
+            summary = "排查问题时再打开，平时保持关闭；日志可用上方「导出日志」保存",
             checked = debug,
             enabled = ready,
         ) { v ->
@@ -3368,6 +3397,8 @@ private fun SettingsPage(
     }
 
     Group(title = "关于", colors = colors) {
+        InfoRow("功能", "状态栏 · 原子岛 · 歌词 · 通知")
+        Divider()
         InfoRow("软件名称", APP_NAME)
         Divider()
         InfoRow("版本", VERSION)
@@ -3386,7 +3417,7 @@ private fun SettingsPage(
     }
 
     Footer(
-        text = "仿 iOS 状态栏与原子岛玻璃。LSPosed 作用域勾选「系统界面」和「vivo 系统界面插件」。",
+        text = "Vos · 仿 iOS 状态栏与原子岛玻璃。LSPosed 作用域勾选「系统界面」和「vivo 系统界面插件」。",
         color = colors.summary,
     )
 }

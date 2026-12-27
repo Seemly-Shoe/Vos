@@ -55,7 +55,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("锁屏运营商字号", "锁屏时 SIM 卡名称的大小", SearchTarget.StatusBar, "sb_carrier_size 锁屏 运营商 SIM carrier 字号"),
     e("时钟大小", "时钟字号 12–24 pt，默认 17", SearchTarget.StatusBar, "sb_clock_size 尺寸与字重 时间 字号 大小 clock"),
     e("时钟字重", "100–900，0 = 默认粗体", SearchTarget.StatusBar, "sb_clock_weight 尺寸与字重 时间 字重 粗体 clock"),
-    e("两行时间", "时间下方第二行显示电池温度 / 实时功耗（OriLab / HyperChanger 风格）；关闭恢复单行", SearchTarget.StatusBar, "sb_clock_2line 两行时间 第二行 温度 功耗 orilab hyperchanger 时钟"),
+    e("两行时间", "时间下方第二行显示电池温度 / 实时功耗；关闭恢复单行", SearchTarget.StatusBar, "sb_clock_2line 两行时间 第二行 温度 功耗 时钟"),
     e("电池温度", "两行时间第二行显示电池温度（如 32.5°C）", SearchTarget.StatusBar, "sb_clock_line2_temp 两行时间 第二行 电池温度 温度 temp"),
     e("实时功耗", "两行时间第二行显示实时功耗（如 0.5W）", SearchTarget.StatusBar, "sb_clock_line2_power 两行时间 第二行 实时功耗 功耗 power"),
     e("第二行字号", "两行时间第二行字号 9–15 pt，默认 11", SearchTarget.StatusBar, "sb_clock_line2_size 两行时间 第二行 字号 大小"),
