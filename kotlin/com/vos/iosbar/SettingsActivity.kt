@@ -61,7 +61,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.BasicText
@@ -103,6 +105,7 @@ import com.joelau.notifyisland.NotifySettings
 import androidx.compose.ui.unit.dp
 import com.itos.coui.checkbox.Checkbox
 import com.itos.coui.dialog.CouiDialogAction
+import com.itos.coui.dialog.InputDialog
 import com.itos.coui.dialog.CouiDialogActionColors
 import com.itos.coui.dialog.CouiDialogActionStyle
 import com.itos.coui.dialog.CouiDialogDefaults
@@ -155,7 +158,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.82"
+private const val VERSION = "v4.83"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1387,27 +1390,6 @@ private fun HomePage(
         RowScaffold(title = "刷新状态", enabled = ready, onClick = onRefreshNotify)
     }
 
-    Group(title = "功能状态", colors = colors) {
-        RowScaffold(title = "仿 iOS 状态栏", onClick = { onOpen(Detail.StatusBar) }) {
-            RowValue(if (barOn) "已开启" else "已关闭")
-            RowChevron()
-        }
-        Divider()
-        RowScaffold(title = "原子岛样式", onClick = { onOpen(Detail.Island) }) {
-            RowValue(if (glassOn) "已开启" else "已关闭")
-            RowChevron()
-        }
-        Divider()
-        RowScaffold(title = "原子岛歌词", onClick = { onOpen(Detail.Lyrics) }) {
-            RowValue(if (lyricOn) "已开启" else "已关闭")
-            RowChevron()
-        }
-        Divider()
-        RowScaffold(title = "原子岛通知", onClick = { onOpen(Detail.NotifyIsland) }) {
-            RowValue(if (notifyOn) "已开启" else "已关闭")
-            RowChevron()
-        }
-    }
 
 }
 
@@ -1420,7 +1402,7 @@ private data class FeatureEntry(
     val detail: Detail,
 )
 
-/** 功能页入口与说明；主页功能状态仍用固定四行。 */
+/** 功能页入口与说明。 */
 @Composable
 private fun featureEntries(): List<FeatureEntry> = listOf(
     FeatureEntry(
@@ -3204,7 +3186,12 @@ private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boole
         mutableStateOf(NET_LABEL_SPECS.associate { it.id to Remote.get("net_label_${it.id}", "") })
     }
     var editingId by remember { mutableStateOf("") }
-    var draft by remember { mutableStateOf("") }
+    val inputState = rememberTextFieldState()
+    val dark = isSystemInDarkTheme()
+    val backdrop = rememberCouiWindowBackdrop()
+    val material = remember(backdrop, dark) {
+        if (CouiDialogDefaults.isMaterialSupported() && backdrop != null) CouiDialogDefaults.material(dark) else null
+    }
 
     Group(title = "网络标文字", colors = colors) {
         NET_LABEL_SPECS.forEach { spec ->
@@ -3214,37 +3201,13 @@ private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boole
                 summary = if (current.isEmpty()) spec.hint else "当前：$current",
                 enabled = enabled,
                 onClick = {
-                    if (editingId == spec.id) {
-                        editingId = ""
-                    } else {
-                        editingId = spec.id
-                        draft = current
+                    editingId = spec.id
+                    inputState.edit {
+                        replace(0, length, current)
+                        selection = TextRange(current.length)
                     }
                 },
             )
-            if (editingId == spec.id) {
-                NetLabelEditor(
-                    colors = colors,
-                    placeholder = spec.hint,
-                    draft = draft,
-                    enabled = enabled,
-                    onDraftChange = { draft = cleanNetLabelInput(it) },
-                    onReset = {
-                        if (Remote.put("net_label_${spec.id}", "")) {
-                            values = values + (spec.id to "")
-                        }
-                        editingId = ""
-                    },
-                    onCancel = { editingId = "" },
-                    onSave = {
-                        val v = cleanNetLabel(draft)
-                        if (Remote.put("net_label_${spec.id}", v)) {
-                            values = values + (spec.id to v)
-                        }
-                        editingId = ""
-                    },
-                )
-            }
             Divider()
         }
         LinkRow(
@@ -3263,57 +3226,29 @@ private fun NetLabelGroup(colors: CouiPageColors, ready: Boolean, enabled: Boole
             },
         )
     }
-}
 
-@Composable
-private fun NetLabelEditor(
-    colors: CouiPageColors,
-    placeholder: String,
-    draft: String,
-    enabled: Boolean,
-    onDraftChange: (String) -> Unit,
-    onReset: () -> Unit,
-    onCancel: () -> Unit,
-    onSave: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = CouiPageDefaults.rowPadding)
-            .padding(bottom = CouiPageDefaults.contentPadding),
-    ) {
-        // 复用「选择应用」搜索框那套 foundation BasicTextField，不用没验证过的 COUI 输入组件
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.title.copy(alpha = 0.06f))
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (draft.isEmpty()) {
-                Text(text = placeholder, kind = CouiTextKind.ItemSummary, color = colors.summary)
-            }
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                enabled = enabled,
-                singleLine = true,
-                textStyle = TextStyle(color = colors.title, fontSize = 15.sp),
-                cursorBrush = SolidColor(colors.accent),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End,
-        ) {
-            NetLabelAction("恢复默认", colors.summary, enabled, onReset)
-            NetLabelAction("取消", colors.summary, enabled, onCancel)
-            NetLabelAction("保存", colors.accent, enabled, onSave)
-        }
-    }
+    val spec = NET_LABEL_SPECS.firstOrNull { it.id == editingId }
+    InputDialog(
+        state = inputState,
+        visible = spec != null,
+        title = spec?.title ?: "",
+        clearContentDescription = "清空",
+        onDismissRequest = { editingId = "" },
+        confirmAction = CouiDialogAction(
+            text = "保存",
+            onClick = {
+                val clean = cleanNetLabel(inputState.text.toString())
+                if (spec != null && Remote.put("net_label_${spec.id}", clean)) {
+                    values = values + (spec.id to clean)
+                    editingId = ""
+                }
+            },
+            enabled = spec != null,
+        ),
+        dismissAction = CouiDialogAction(text = "取消", onClick = { editingId = "" }),
+        material = material,
+        backdrop = backdrop,
+    )
 }
 
 @Composable
@@ -3330,8 +3265,6 @@ private fun NetLabelAction(text: String, color: Color, enabled: Boolean, onClick
             .padding(horizontal = 12.dp, vertical = 10.dp),
     )
 }
-
-// ---------- 原子岛玻璃 ----------
 
 @Composable
 private fun IslandDetail(colors: CouiPageColors, ready: Boolean) {
@@ -4053,7 +3986,7 @@ private fun SettingsPage(
         Divider()
         LinkRow(
             title = "检查更新",
-            summary = "读取 GitHub 最新版本；有新版本时提示并打开 APK 直链",
+            summary = null,
             onClick = { UpdateCenter.check(context, true) },
         )
         Divider()
