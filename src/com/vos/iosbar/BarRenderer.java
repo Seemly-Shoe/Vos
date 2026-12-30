@@ -229,13 +229,13 @@ public final class BarRenderer {
         float drawX = timeX;
         float clkScale = 1f;
         if (s.avoid != null) {
-            float limit = s.avoid.left - 4f * u;
+            float limit = s.avoid.left - 8f * u;
             float minX = 2f * u;
             if (drawX + blockW > limit) drawX = Math.max(minX, limit - blockW);
             if (drawX + blockW > limit) {
                 float avail = limit - minX;
                 if (avail > 6f * u && blockW > 1f) {
-                    clkScale = Math.max(0.75f, avail / blockW);
+                    clkScale = Math.max(0.55f, avail / blockW);
                     p.setTextSize((useDate ? 17f * u : clockSize * u) * clkScale);
                     timeW = p.measureText(leftText);
                     if (twoLineOn && line2Paint != null) {
