@@ -2,7 +2,7 @@
 
 > 仿 iOS 状态栏、原子岛玻璃、歌词与通知增强。适用于 vivo OriginOS 7（Android 17）+ LSPosed。
 >
-> 当前版本：**v4.57**（versionCode 459）
+> 当前版本：**v4.58**（versionCode 460）
 >
 > 构建：`/opt/gradle-9.9.3/bin/gradle assembleRelease`（Gradle 9.9.3 + AGP 内置 Kotlin + Jetpack Compose + COUI-Kit）
 

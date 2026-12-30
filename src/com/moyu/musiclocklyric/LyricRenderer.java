@@ -44,6 +44,8 @@ public final class LyricRenderer {
     /** 后续第 1..10 行的透明度与模糊（dp），距离越远越暗越糊。 */
     private static final float[] NEXT_ALPHA = {0.62f, 0.49f, 0.39f, 0.30f, 0.23f, 0.17f, 0.125f, 0.09f, 0.06f, 0.04f};
     private static final float[] NEXT_BLUR_DP = {0.45f, 1.15f, 1.95f, 2.8f, 3.6f, 4.3f, 4.9f, 5.4f, 5.8f, 6.2f};
+    /** 底部淡出时的最大模糊，取后续行最深一档，保证和歌词渐进模糊同一套数值。 */
+    private static final float BOTTOM_BLUR_DP = NEXT_BLUR_DP[NEXT_BLUR_DP.length - 1];
 
     /** 换行弹簧：欠阻尼，尾部约 8% 过冲后缓慢回落。 */
     private static final float SPRING_OMEGA_BOUNCE = 9.5f;
@@ -285,9 +287,14 @@ public final class LyricRenderer {
             alpha *= (float) Math.pow(0.72f, dist - NEXT_ALPHA.length);
             blurDp += (dist - NEXT_ALPHA.length) * 0.3f;
         }
-        float bottomFade = clamp01((bottomY - lineTop) / (rowH * 0.85f));
+        // 底部过渡按整行底部离视口底边的高度算：整行完全进入底部渐隐区前不会碰到裁切线，
+        // 避免字被 clipRect 硬切；渐隐过程中同步加大模糊，最大取后续行最深一档 BOTTOM_BLUR_DP（6.2dp），
+        // 和上面 NEXT_BLUR_DP 同一套模糊值，视觉上是「越靠底越糊、最后淡出」。
+        float lineBottom = lineTop + ll.height;
+        float bottomFade = smooth(clamp01((bottomY - lineBottom) / (rowH * 1.0f)));
         if (bottomFade <= 0.01f) return;
         alpha *= bottomFade;
+        blurDp = blurDp + (BOTTOM_BLUR_DP - blurDp) * (1f - bottomFade);
         int a = Math.round(255f * alpha);
         if (a <= 2) return;
         float baselineOffset = layout.baselineOffset;

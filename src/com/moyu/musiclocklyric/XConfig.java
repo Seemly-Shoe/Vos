@@ -47,7 +47,17 @@ public final class XConfig {
 
     public static void tick() {
         long now = SystemClock.elapsedRealtime();
-        if (now - lastRefreshMs >= 700L) refresh();
+        if (now - lastRefreshMs < 700L) return;
+        // 设置页在另一个进程写远程偏好；已有的 SharedPreferences 实例可能一直读到旧快照，
+        // 且跨进程监听不一定回调。这里每 700ms 重新 getRemotePreferences 一次再解析，保证约 1 秒内生效。
+        if (module != null) {
+            try {
+                SharedPreferences fresh = module.getRemotePreferences(Keys.GROUP);
+                if (fresh != null) prefs = fresh;
+            } catch (Throwable ignored) {
+            }
+        }
+        refresh();
     }
 
     public static synchronized void refresh() {
