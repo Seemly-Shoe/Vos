@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.81"
+private const val VERSION = "v4.82"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -1409,10 +1409,6 @@ private fun HomePage(
         }
     }
 
-    Footer(
-        text = "LSPosed 作用域勾选「系统界面」和「vivo 系统界面插件」。",
-        color = colors.summary,
-    )
 }
 
 // ---------- 功能（入口列表） ----------
@@ -1429,37 +1425,37 @@ private data class FeatureEntry(
 private fun featureEntries(): List<FeatureEntry> = listOf(
     FeatureEntry(
         "状态栏",
-        "时钟、两行时间、图标与间距",
+        "时钟、图标、间距",
         CouiIcons.Filled.Battery,
         Detail.StatusBar,
     ),
     FeatureEntry(
         "原子岛样式",
-        "玻璃材质、形状跟随与高级参数",
+        "玻璃、形状、参数",
         ImageVector.vectorResource(R.drawable.ic_ui_island),
         Detail.Island,
     ),
     FeatureEntry(
         "原子岛歌词",
-        "左右显示、版式、滚动与动画",
+        "显示、版式、动画",
         ImageVector.vectorResource(R.drawable.ic_ui_lyrics),
         Detail.Lyrics,
     ),
     FeatureEntry(
         "原子岛通知",
-        "消息、取件码、通话与充电上岛",
+        "消息、取件码、通话、充电",
         CouiIcons.Filled.Bell,
         Detail.NotifyIsland,
     ),
     FeatureEntry(
         "仿苹果后台",
-        "iOS 风格多任务：藏清除栏、扁平层叠、大圆角",
+        "多任务卡片 iOS 风格",
         ImageVector.vectorResource(R.drawable.ic_set_13_rings),
         Detail.IosRecents,
     ),
     FeatureEntry(
         "音乐锁屏",
-        "锁屏大封面全屏模糊 + 逐字歌词",
+        "全屏封面、逐字歌词",
         ImageVector.vectorResource(R.drawable.ic_set_20_lock),
         Detail.MusicLock,
     ),
@@ -3944,17 +3940,18 @@ private fun SettingsPage(
     val context = LocalContext.current
     var hideIcon by remember { mutableStateOf(isLauncherHidden(context)) }
     var debug by remember { mutableStateOf(Remote.flag("island_glass_debug", false)) }
+    var advanced by remember { mutableStateOf(false) }
 
-    Group(title = "系统", colors = colors) {
+    Group(title = "系统操作", colors = colors) {
         LinkRow(
             title = "重启系统界面",
-            summary = if (checking) "正在检查 root 权限…" else "只重启系统界面，不重启手机；状态栏没刷新时点这里",
+            summary = if (checking) "正在检查 root 权限…" else "状态栏/岛没刷新时点这里；只重启系统界面，不重启手机",
             onClick = onRestart,
         )
         Divider()
         SwitchRow(
             title = "隐藏桌面图标",
-            summary = "从桌面/抽屉隐藏 Vos；之后可从 LSPosed 管理器打开设置",
+            summary = "隐藏桌面图标；之后从 LSPosed 管理器打开设置",
             checked = hideIcon,
         ) { v ->
             setLauncherHidden(context, v)
@@ -3966,7 +3963,7 @@ private fun SettingsPage(
     Group(title = "配置", colors = colors) {
         LinkRow(
             title = "备份配置",
-            summary = "把当前设置导出为 JSON，保存到 Download 目录",
+            summary = "导出设置到 Download 目录",
             enabled = ready,
             onClick = {
                 if (!Tools.storageReady()) {
@@ -3982,7 +3979,7 @@ private fun SettingsPage(
         Divider()
         LinkRow(
             title = "恢复配置",
-            summary = "读取最近一次备份并写回",
+            summary = "读取最近备份并写回",
             enabled = ready,
             onClick = {
                 if (!Tools.storageReady()) {
@@ -3997,6 +3994,15 @@ private fun SettingsPage(
         )
     }
 
+    Group(colors = colors) {
+        LinkRow(
+            title = if (advanced) "收起诊断与日志" else "诊断与日志",
+            summary = if (advanced) "收起高级诊断" else "文件权限、导出日志、调试日志",
+            onClick = { advanced = !advanced },
+        )
+    }
+
+    if (advanced) {
     Group(title = "诊断与日志", colors = colors) {
         LinkRow(
             title = "所有文件访问权限",
@@ -4007,7 +4013,7 @@ private fun SettingsPage(
         Divider()
         LinkRow(
             title = "导出日志",
-            summary = "把完整日志另存到手机 Download 目录",
+            summary = "另存完整日志到 Download 目录",
             onClick = {
                 if (!Tools.storageReady()) {
                     openAllFilesAccess(context)
@@ -4022,12 +4028,14 @@ private fun SettingsPage(
         Divider()
         SwitchRow(
             title = "记录诊断日志",
-            summary = "排查问题时再打开，平时保持关闭",
+            summary = "排查问题时再打开",
             checked = debug,
             enabled = ready,
         ) { v ->
             if (Remote.put("island_glass_debug", if (v) "1" else "0")) debug = v
         }
+    }
+
     }
 
     Group(title = "关于", colors = colors) {
