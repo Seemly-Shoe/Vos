@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.74"
+private const val VERSION = "v4.75"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2149,36 +2149,6 @@ private fun mllPut(key: String, value: Any) {
 }
 
 @Composable
-private fun MllInputRow(colors: CouiPageColors, title: String, summary: String, value: String, enabled: Boolean, onChange: (String) -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = CouiPageDefaults.rowPadding, vertical = 12.dp),
-    ) {
-        BasicText(text = title, style = TextStyle(color = colors.title, fontSize = 16.sp))
-        Spacer(Modifier.height(2.dp))
-        BasicText(text = summary, style = TextStyle(color = colors.summary, fontSize = 13.sp))
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.title.copy(alpha = 0.06f))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = { if (enabled) onChange(it) },
-                enabled = enabled,
-                singleLine = true,
-                textStyle = TextStyle(color = colors.title, fontSize = 15.sp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
 private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember(ready) { mllGet(Keys.GROUP) }
@@ -2219,16 +2189,6 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     var animStrength by remember(ready) {
         mutableIntStateOf(Keys.parseInt(prefs[Keys.K_ANIM_STRENGTH], Keys.D_ANIM_STRENGTH, 0, 2))
     }
-    var trEnabled by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_TRANSLATE_ENABLED], Keys.D_TRANSLATE_ENABLED)) }
-    var trUrl by remember(ready) { mutableStateOf(prefs[Keys.K_TRANSLATE_URL]?.toString() ?: Keys.D_TRANSLATE_URL) }
-    var trKey by remember(ready) { mutableStateOf(prefs[Keys.K_TRANSLATE_KEY]?.toString() ?: Keys.D_TRANSLATE_KEY) }
-    var trModel by remember(ready) { mutableStateOf(prefs[Keys.K_TRANSLATE_MODEL]?.toString() ?: Keys.D_TRANSLATE_MODEL) }
-    var trLang by remember(ready) { mutableStateOf(prefs[Keys.K_TRANSLATE_LANG]?.toString() ?: Keys.D_TRANSLATE_LANG) }
-    var customApis by remember(ready) { mutableStateOf(prefs[Keys.K_CUSTOM_APIS]?.toString() ?: Keys.D_CUSTOM_APIS) }
-    var pluginManifest by remember(ready) { mutableStateOf(prefs["plugin_manifest_draft"]?.toString() ?: "") }
-    var pluginUrl by remember(ready) { mutableStateOf(prefs["plugin_url_draft"]?.toString() ?: "") }
-    var pluginSha by remember(ready) { mutableStateOf(prefs["plugin_sha_draft"]?.toString() ?: "") }
-    var pluginIndex by remember(ready) { mutableStateOf(prefs["plugin_index_url"]?.toString() ?: "") }
     var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
     var topPct by remember(ready) {
         mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_TOP_PCT], Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX).toFloat())
@@ -2541,137 +2501,6 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
         }
     }
 
-    Group(title = "AI 翻译副行", colors = colors) {
-        SwitchRow(
-            "AI 翻译副行",
-            "配置 OpenAI 兼容翻译 API 后，当前行歌词下方显示译文副行；需填写地址、Key、模型",
-            trEnabled,
-            ready && enabled && showLyric,
-        ) { v ->
-            mllPut(Keys.K_TRANSLATE_ENABLED, v)
-            trEnabled = v
-        }
-        Divider()
-        MllInputRow(
-            colors = colors,
-            title = "翻译 API 地址",
-            summary = "如 https://api.openai.com 或完整 /v1/chat/completions 地址",
-            value = trUrl,
-            enabled = ready && trEnabled,
-            onChange = { trUrl = it; mllPut(Keys.K_TRANSLATE_URL, it) },
-        )
-        Divider()
-        MllInputRow(
-            colors = colors,
-            title = "API Key",
-            summary = "仅保存在本机远程偏好；用于 Authorization: Bearer",
-            value = trKey,
-            enabled = ready && trEnabled,
-            onChange = { trKey = it; mllPut(Keys.K_TRANSLATE_KEY, it) },
-        )
-        Divider()
-        MllInputRow(
-            colors = colors,
-            title = "模型",
-            summary = "如 gpt-4o-mini / deepseek-chat",
-            value = trModel,
-            enabled = ready && trEnabled,
-            onChange = { trModel = it; mllPut(Keys.K_TRANSLATE_MODEL, it) },
-        )
-        Divider()
-        MllInputRow(
-            colors = colors,
-            title = "目标语言",
-            summary = "如 中文 / 日本語",
-            value = trLang,
-            enabled = ready && trEnabled,
-            onChange = { trLang = it; mllPut(Keys.K_TRANSLATE_LANG, it) },
-        )
-    }
-
-    Group(title = "插件包", colors = colors) {
-        MllInputRow(
-            colors = colors,
-            title = "插件清单 JSON",
-            summary = "声明式插件：{\"schema\":1,\"id\":\"mytheme\",\"name\":\"我的主题\",\"params\":{\"accent_color\":\"FFCB8CFF\",\"bounce_mode\":\"jelly\"}}；点下方应用",
-            value = pluginManifest,
-            enabled = ready && enabled,
-            onChange = { pluginManifest = it; mllPut("plugin_manifest_draft", it) },
-        )
-        Divider()
-        LinkRow(
-            title = "应用插件清单",
-            summary = "解析并写入上面的 params（布局/主题色/弹跳/特效/模糊/偏移等）",
-            enabled = ready && enabled && pluginManifest.trim().isNotEmpty(),
-            onClick = {
-                try {
-                    val r = MllPlugins.applyManifest(pluginManifest)
-                    android.widget.Toast.makeText(ctx, r, android.widget.Toast.LENGTH_SHORT).show()
-                } catch (t: Throwable) {
-                    android.widget.Toast.makeText(ctx, "应用失败：" + t.message, android.widget.Toast.LENGTH_SHORT).show()
-                }
-            },
-        )
-        Divider()
-        MllInputRow(
-            colors = colors,
-            title = "插件包 URL（.mllpack）",
-            summary = "下载 ZIP（最大 1 MB），解出 manifest.json 并应用；同时记录到已安装插件",
-            value = pluginUrl,
-            enabled = ready && enabled,
-            onChange = { pluginUrl = it; mllPut("plugin_url_draft", it) },
-        )
-        Divider()
-        MllInputRow(
-            colors = colors,
-            title = "插件包 SHA-256（可选）",
-            summary = "填写后校验下载包；留空不校验",
-            value = pluginSha,
-            enabled = ready && enabled,
-            onChange = { pluginSha = it; mllPut("plugin_sha_draft", it) },
-        )
-        Divider()
-        LinkRow(
-            title = "下载并安装插件包",
-            summary = "校验 manifest（schema/id/params）后应用到锁屏样式",
-            enabled = ready && enabled && pluginUrl.trim().isNotEmpty(),
-            onClick = {
-                val r = MllPlugins.installPackFromUrl(pluginUrl, pluginSha)
-                android.widget.Toast.makeText(ctx, r, android.widget.Toast.LENGTH_SHORT).show()
-            },
-        )
-        Divider()
-        MllInputRow(
-            colors = colors,
-            title = "远程主题索引 URL",
-            summary = "拉取 JSON 数组或 {\"plugins\":[...]}，显示插件数量和第一个插件包地址",
-            value = pluginIndex,
-            enabled = ready && enabled,
-            onChange = { pluginIndex = it; mllPut("plugin_index_url", it) },
-        )
-        Divider()
-        LinkRow(
-            title = "拉取远程索引",
-            summary = "只检查索引并显示首个插件地址；确认后可复制到上面的插件包 URL 安装",
-            enabled = ready && enabled && pluginIndex.trim().isNotEmpty(),
-            onClick = {
-                val r = MllPlugins.fetchIndexText(pluginIndex)
-                android.widget.Toast.makeText(ctx, r, android.widget.Toast.LENGTH_SHORT).show()
-            },
-        )
-    }
-
-    Group(title = "自定义歌词 API", colors = colors) {
-        MllInputRow(
-            colors = colors,
-            title = "自定义音源 JSON",
-            summary = "JSON 数组，每项：{\"name\":\"名称\",\"url\":\"歌词URL\",\"searchUrl\":\"搜索URL\",\"lyricPath\":\"data.lyric\"}；在线歌词优先查这里",
-            value = customApis,
-            enabled = ready && enabled,
-            onChange = { customApis = it; mllPut(Keys.K_CUSTOM_APIS, it) },
-        )
-    }
-
     Group(title = "歌词来源", colors = colors) {
         SwitchRow(
             "联网获取逐字歌词",
@@ -2685,7 +2514,7 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Footer(
-        text = "在锁屏点击原子随身听大封面进入全屏音乐锁屏；修改后约 1 秒生效。全屏 AOD 下歌词按 4fps 刷新。已含 2.1.1 的 Vinyl 唱片布局、主题高亮色/柔光/震动、换行特效、居中/后续行模糊/偏移/弹跳预设；换行逻辑保留我们的单句自适应/块居中；AI 翻译、自定义 API、插件包、自动化继续补齐。",
+        text = "在锁屏点击原子随身听大封面进入全屏音乐锁屏；修改后约 1 秒生效。全屏 AOD 下歌词按 4fps 刷新。已含 2.1.1 的 Vinyl 唱片布局、主题高亮色/柔光/震动、换行特效、居中/后续行模糊/偏移/弹跳预设；换行逻辑保留我们的单句自适应/块居中；支持 musiclocklyric://action 自动化命令。",
         color = colors.summary,
     )
 }

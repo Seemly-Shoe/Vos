@@ -143,8 +143,6 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("歌词居中", "每行歌词水平居中；长句只把这一句略微缩小（最多 78%）保持一句；关闭保持左对齐", SearchTarget.MusicLock, "music_lock_lyric center 居中 歌词 歌曲"),
     e("后续行模糊", "后续歌词模糊程度 0–100；0 清晰 / 100 最柔", SearchTarget.MusicLock, "music_lock_lyric lyric_blur 模糊 歌词"),
     e("弹跳预设", "无 / 丝滑 / Apple / Q 弹 / 果冻 五种换行弹簧", SearchTarget.MusicLock, "music_lock_lyric bounce_mode 弹跳 弹簧 回弹"),
-    e("自定义歌词 API", "JSON 数组配置自定义歌词源，优先于 AMLL/LRCLIB/网易云", SearchTarget.MusicLock, "music_lock_lyric custom_apis 自定义 音源 歌词 API"),
-    e("AI 翻译副行", "OpenAI 兼容翻译 API，当前行下方显示译文副行", SearchTarget.MusicLock, "music_lock_lyric translate_enabled translate_url translate_key translate_model translate_lang 翻译 AI"),
     e("换行 / 逐词特效", "连击 / Arcade 震爆 / 像素爆破 / 碎片飞散", SearchTarget.MusicLock, "music_lock_lyric special_effect 特效 粒子 连击 像素 碎片"),
     e("特效强度", "换行/逐词特效与震动强度 1–3 档", SearchTarget.MusicLock, "music_lock_lyric effect_strength 强度 特效"),
     e("全局歌词偏移", "正值提前、负值延后，每格 50ms，-2000..2000", SearchTarget.MusicLock, "music_lock_lyric offset_ms 偏移 延迟"),

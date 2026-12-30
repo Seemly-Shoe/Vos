@@ -130,14 +130,6 @@ public final class LyricRepository {
     // ------------------------------------------------------------------ 在线歌词源
 
     private static LyricDoc fetchOnline(String title, String artist, long durationMs) {
-        try {
-            if (XConfig.customApis != null && !XConfig.customApis.trim().isEmpty()) {
-                LyricDoc custom = CustomApi.fetch(title, artist, durationMs);
-                if (custom != null && !custom.isEmpty()) return custom;
-            }
-        } catch (Throwable t) {
-            MllLog.w(XConfig.TAG, "custom lyric api failed: " + t);
-        }
         LyricDoc best = null;
         // 1) AMLL（TTML 字级）
         try {

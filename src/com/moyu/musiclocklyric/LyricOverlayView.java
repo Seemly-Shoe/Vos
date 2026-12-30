@@ -41,8 +41,6 @@ public final class LyricOverlayView extends View {
     private long anchorAtMs = 0L;
     private long lastPollMs = 0L;
     private long drawPosMs = 0L;
-    private final Paint translatePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint translateShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int lastHapticLine = -1;
     private boolean playing = false;
     private boolean keepingAwake = false;
@@ -488,30 +486,6 @@ public final class LyricOverlayView extends View {
         s.topPct = "vinyl".equals(XConfig.layoutStyle) ? 48 : XConfig.topPct;
         s.sizeSp = XConfig.sizeSp;
         return s;
-    }
-
-    /** 2.1.1 AI 翻译副行：当前行下方显示 TranslateRepository 返回的译文。 */
-    private void drawTranslation(Canvas canvas, LyricDoc doc, long pos, LyricRenderer.Style style, int w, int h, float density, float sp) {
-        if (!TranslateApi.configured() || doc == null || doc.lines.isEmpty()) return;
-        int idx = doc.activeIndex(pos + style.offsetMs);
-        if (idx < 0) idx = renderer.focusIndex;
-        if (idx < 0 || idx >= doc.lines.size()) return;
-        String tr = TranslateRepository.translationFor(doc.lines.get(idx).text);
-        if (tr == null || tr.trim().isEmpty()) return;
-        float size = Math.max(14f * density, style.sizeSp * sp * 0.62f);
-        translatePaint.setTextSize(size);
-        translatePaint.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL));
-        translatePaint.setTextAlign(Paint.Align.LEFT);
-        translatePaint.setShader(null);
-        translatePaint.setColor(style.accentColor | 0xFF000000);
-        translatePaint.setAlpha(214);
-        translatePaint.setShadowLayer(style.glow ? 8f * density : 0f, 0f, 2f * density, 0x66000000);
-        float y = renderer.focusBottomY + size * 0.55f;
-        float maxY = h * ("vinyl".equals(style.layoutStyle) ? 0.662f : 0.66f);
-        if (y > maxY) y = maxY;
-        float x = (style.center || "vinyl".equals(style.layoutStyle)) ? (w - translatePaint.measureText(tr)) * 0.5f : 34f * density;
-        canvas.drawText(tr, x, y, translatePaint);
-        translatePaint.clearShadowLayer();
     }
 
     @Override protected void onDraw(Canvas canvas) {
