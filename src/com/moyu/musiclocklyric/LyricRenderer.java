@@ -24,6 +24,7 @@ public final class LyricRenderer {
         public String bounceMode = "apple";
         public int offsetMs = 0;
         public boolean glow = true;
+        public int accentColor = 0xFFFFFFFF;
         public int topPct = Keys.D_TOP_PCT;
         public float sizeSp = Keys.D_SIZE_SP;
     }
@@ -282,12 +283,12 @@ public final class LyricRenderer {
                     if (pr <= 0.001f) continue;
                     int a = Math.round(255f * pr * alphaFactor);
                     drawText(canvas, tk.text, left + p.x, baseline, ll.textSizePx,
-                            Color.argb(a, 255, 255, 255), extraBlur, false);
+                            Color.argb(a, Color.red(style.accentColor), Color.green(style.accentColor), Color.blue(style.accentColor)), extraBlur, false);
                 }
             } else if (lineReveal > 0.001f) {
                 int a = Math.round(255f * lineReveal * alphaFactor);
                 drawText(canvas, row.text, left, baseline, ll.textSizePx,
-                        Color.argb(a, 255, 255, 255), extraBlur, false);
+                        Color.argb(a, Color.red(style.accentColor), Color.green(style.accentColor), Color.blue(style.accentColor)), extraBlur, false);
             }
         }
     }

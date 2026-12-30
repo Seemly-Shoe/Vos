@@ -41,6 +41,7 @@ public final class LyricOverlayView extends View {
     private long anchorAtMs = 0L;
     private long lastPollMs = 0L;
     private long drawPosMs = 0L;
+    private int lastHapticLine = -1;
     private boolean playing = false;
     private boolean keepingAwake = false;
     private final PowerManager powerManager;
@@ -442,7 +443,7 @@ public final class LyricOverlayView extends View {
         // 亮屏播放：每帧 invalidate 驱动 60fps 逐字动画；
         // 全屏 AOD：DOZE_SUSPEND 下只 invalidate 不会被合成，必须同时通过原生全屏 AOD 刷新链路唤醒一次合成。
         String sig = key + "|" + System.identityHashCode(doc) + "|" + hint + "|"
-                + XConfig.wordByWord + "|" + XConfig.center + "|" + XConfig.lyricBlur + "|" + XConfig.bounceMode + "|" + XConfig.offsetMs + "|" + XConfig.topPct + "|" + XConfig.sizeSp
+                + XConfig.wordByWord + "|" + XConfig.center + "|" + XConfig.lyricBlur + "|" + XConfig.bounceMode + "|" + XConfig.offsetMs + "|" + XConfig.topPct + "|" + XConfig.sizeSp + "|" + XConfig.accentColor + "|" + XConfig.glow
                 + "|" + XConfig.bgStrength + "|" + XConfig.bgDim + "|" + XConfig.blurBg + "|" + playing
                 + "|" + (playing && !aodMode ? 0L : drawPosMs);
         boolean changed = !sig.equals(lastSig);
@@ -477,6 +478,7 @@ public final class LyricOverlayView extends View {
         s.bounceMode = XConfig.bounceMode;
         s.offsetMs = XConfig.offsetMs;
         s.glow = XConfig.glow;
+        s.accentColor = XConfig.accentColor;
         s.topPct = XConfig.topPct;
         s.sizeSp = XConfig.sizeSp;
         return s;
@@ -503,6 +505,13 @@ public final class LyricOverlayView extends View {
         if (doc == null || doc.isEmpty()) {
             if (hintText != null) renderer.drawHint(canvas, hintText, style, w, h, density, sp);
             return;
+        }
+        if (doc != null && playing && !CoverBackground.isAod()) {
+            int ai = doc.activeIndex(drawPosMs + XConfig.offsetMs);
+            if (ai >= 0 && ai != lastHapticLine) {
+                lastHapticLine = ai;
+                HapticPlayer.play(getContext(), XConfig.effectStrength);
+            }
         }
         renderer.draw(canvas, doc, drawPosMs, style, w, h, density, sp);
         // 暂停/空拍时换行弹簧或逐字淡入仍需连续帧：只要 renderer 在动画就继续请求下一帧

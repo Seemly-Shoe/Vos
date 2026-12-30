@@ -27,6 +27,10 @@ public final class XConfig {
     public static volatile String bounceMode = Keys.D_BOUNCE_MODE;
     public static volatile int offsetMs = Keys.D_OFFSET_MS;
     public static volatile boolean glow = Keys.D_GLOW;
+    public static volatile int accentColor = 0xFFFFFFFF;
+    public static volatile String themeId = Keys.D_THEME_ID;
+    public static volatile int hapticMode = Keys.D_HAPTIC_MODE;
+    public static volatile int effectStrength = Keys.D_EFFECT_STRENGTH;
     public static volatile int topPct = Keys.D_TOP_PCT;
     public static volatile int sizeSp = Keys.D_SIZE_SP;
 
@@ -47,6 +51,18 @@ public final class XConfig {
             } catch (Throwable t) {
                 MllLog.w(TAG, "pref listener failed", t);
             }
+        }
+    }
+
+    private static int parseColor(Object o) {
+        if (o == null) return 0xFFFFFFFF;
+        try {
+            String s = o.toString().trim();
+            if (s.startsWith("#")) s = s.substring(1);
+            if (s.length() == 6) s = "FF" + s;
+            return (int) Long.parseLong(s, 16);
+        } catch (Throwable t) {
+            return 0xFFFFFFFF;
         }
     }
 
@@ -86,6 +102,11 @@ public final class XConfig {
             bounceMode = bm == null ? Keys.D_BOUNCE_MODE : bm.toString();
             offsetMs = Keys.parseInt(p.getAll().get(Keys.K_OFFSET_MS), Keys.D_OFFSET_MS, Keys.OFFSET_MIN, Keys.OFFSET_MAX);
             glow = Keys.parseBool(p.getAll().get(Keys.K_GLOW), Keys.D_GLOW);
+            accentColor = parseColor(p.getAll().get(Keys.K_ACCENT_COLOR));
+            Object th = p.getAll().get(Keys.K_THEME_ID);
+            themeId = th == null ? Keys.D_THEME_ID : th.toString();
+            hapticMode = Keys.parseInt(p.getAll().get(Keys.K_HAPTIC_MODE), Keys.D_HAPTIC_MODE, 0, 2);
+            effectStrength = Keys.parseInt(p.getAll().get(Keys.K_EFFECT_STRENGTH), Keys.D_EFFECT_STRENGTH, 1, 3);
             topPct = Keys.parseInt(p.getAll().get(Keys.K_TOP_PCT), Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX);
             sizeSp = Keys.parseInt(p.getAll().get(Keys.K_SIZE_SP), Keys.D_SIZE_SP, Keys.SIZE_MIN, Keys.SIZE_MAX);
         } catch (Throwable t) {

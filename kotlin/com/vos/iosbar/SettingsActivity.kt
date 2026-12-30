@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.71"
+private const val VERSION = "v4.72"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2173,6 +2173,15 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     var offsetMs by remember(ready) {
         mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_OFFSET_MS], Keys.D_OFFSET_MS, Keys.OFFSET_MIN, Keys.OFFSET_MAX).toFloat())
     }
+    var glow by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_GLOW], Keys.D_GLOW)) }
+    var accentColor by remember(ready) { mutableStateOf(prefs[Keys.K_ACCENT_COLOR]?.toString() ?: Keys.D_ACCENT_COLOR) }
+    var themeId by remember(ready) { mutableStateOf(prefs[Keys.K_THEME_ID]?.toString() ?: Keys.D_THEME_ID) }
+    var hapticMode by remember(ready) {
+        mutableIntStateOf(Keys.parseInt(prefs[Keys.K_HAPTIC_MODE], Keys.D_HAPTIC_MODE, 0, 2))
+    }
+    var effectStrength by remember(ready) {
+        mutableIntStateOf(Keys.parseInt(prefs[Keys.K_EFFECT_STRENGTH], Keys.D_EFFECT_STRENGTH, 1, 3))
+    }
     var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
     var topPct by remember(ready) {
         mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_TOP_PCT], Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX).toFloat())
@@ -2229,6 +2238,69 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
             onFinish = { mllPut(Keys.K_BG_DIM, bgDim.roundToInt()) },
             onReset = { bgDim = Keys.D_BG_DIM.toFloat(); mllPut(Keys.K_BG_DIM, Keys.D_BG_DIM) },
         )
+    }
+
+    Group(title = "主题与高亮", colors = colors) {
+        PickerRow(
+            title = "主题预设",
+            summary = "只改高亮色/柔光/弹跳与震动强度；Vinyl 布局与特效下一批",
+            valueText = when (themeId) {
+                "frost" -> "Frost · 冰雪蓝"
+                "ember" -> "Ember · 暖橙高光"
+                "neon" -> "Neon · 霓虹紫"
+                "film" -> "Film · 胶片米白"
+                "cover" -> "Cover Flow · 封面取色"
+                "arcade" -> "Arcade · 震爆"
+                else -> "Apple · 纯白柔光"
+            },
+            items = listOf(
+                CouiMenuItem(value = "apple", text = "Apple · 纯白柔光", selected = themeId == "apple"),
+                CouiMenuItem(value = "frost", text = "Frost · 冰雪蓝", selected = themeId == "frost"),
+                CouiMenuItem(value = "ember", text = "Ember · 暖橙高光", selected = themeId == "ember"),
+                CouiMenuItem(value = "neon", text = "Neon · 霓虹紫", selected = themeId == "neon"),
+                CouiMenuItem(value = "film", text = "Film · 胶片米白", selected = themeId == "film"),
+                CouiMenuItem(value = "cover", text = "Cover Flow · 封面取色", selected = themeId == "cover"),
+                CouiMenuItem(value = "arcade", text = "Arcade · 震爆", selected = themeId == "arcade"),
+            ),
+            enabled = ready && enabled,
+        ) { v ->
+            val accent = when (v) {
+                "frost" -> "FFBFE6FF"
+                "ember" -> "FFFFB37A"
+                "neon" -> "FFCB8CFF"
+                "film" -> "FFFFF2D6"
+                "arcade" -> "FFFFD166"
+                else -> "FFFFFFFF"
+            }
+            val bm = when (v) {
+                "frost", "film" -> "silky"
+                "ember", "arcade" -> "q"
+                "neon" -> "jelly"
+                else -> "apple"
+            }
+            val gl = v != "film"
+            val st = when (v) {
+                "film" -> 1
+                "ember", "neon", "arcade" -> 3
+                else -> 2
+            }
+            mllPut(Keys.K_THEME_ID, v)
+            mllPut(Keys.K_ACCENT_COLOR, accent)
+            mllPut(Keys.K_BOUNCE_MODE, bm)
+            mllPut(Keys.K_GLOW, gl)
+            mllPut(Keys.K_EFFECT_STRENGTH, st)
+            themeId = v; accentColor = accent; bounceMode = bm; glow = gl; effectStrength = st
+        }
+        Divider()
+        SwitchRow(
+            "高亮柔光",
+            "当前行文字带同色柔光；关闭后更干净利落",
+            glow,
+            ready && enabled && showLyric,
+        ) { v ->
+            mllPut(Keys.K_GLOW, v)
+            glow = v
+        }
     }
 
     Group(title = "歌词", colors = colors) {
@@ -2338,6 +2410,28 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
         )
     }
 
+    Group(title = "震动反馈", colors = colors) {
+        PickerRow(
+            title = "换行震动模式",
+            summary = "换行/逐词命中时的震动反馈；AOD 和低功耗下不震动",
+            valueText = when (hapticMode) {
+                1 -> "系统轻震"
+                2 -> "软件特调双击脉冲"
+                else -> "关闭"
+            },
+            items = listOf(
+                CouiMenuItem(value = "0", text = "关闭", selected = hapticMode == 0),
+                CouiMenuItem(value = "1", text = "系统轻震", selected = hapticMode == 1),
+                CouiMenuItem(value = "2", text = "软件特调双击脉冲", selected = hapticMode == 2),
+            ),
+            enabled = ready && enabled && showLyric,
+        ) { v ->
+            val n = v.toIntOrNull() ?: 0
+            mllPut(Keys.K_HAPTIC_MODE, n)
+            hapticMode = n
+        }
+    }
+
     Group(title = "歌词来源", colors = colors) {
         SwitchRow(
             "联网获取逐字歌词",
@@ -2351,7 +2445,7 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Footer(
-        text = "在锁屏点击原子随身听大封面进入全屏音乐锁屏；修改后约 1 秒生效。全屏 AOD 下歌词按 4fps 刷新。",
+        text = "在锁屏点击原子随身听大封面进入全屏音乐锁屏；修改后约 1 秒生效。全屏 AOD 下歌词按 4fps 刷新。本批已含 2.1.1 的居中/后续行模糊/偏移/弹跳预设/主题高亮色/柔光/震动；Vinyl 布局、特效、AI 翻译、自定义 API、插件包下一批继续。",
         color = colors.summary,
     )
 }
