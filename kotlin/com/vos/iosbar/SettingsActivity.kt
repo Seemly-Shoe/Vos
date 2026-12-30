@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.69"
+private const val VERSION = "v4.70"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2387,8 +2387,17 @@ private fun IosRecentsDetail(colors: CouiPageColors, ready: Boolean) {
         }
     }
 
+    Group(title = "生效与诊断", colors = colors) {
+        LinkRow(
+            title = "重启系统桌面",
+            summary = "首次勾选「系统桌面」作用域或修改开关后点这里，不用软重启/重启手机",
+            enabled = ready,
+            onClick = { restartLauncher() },
+        )
+    }
+
     Footer(
-        text = "需在 LSPosed 中给 Vos 勾选「系统桌面」（com.bbk.launcher2）；修改后重新打开多任务生效。去掉箭头切换后需重新打开多任务（必要时重启系统桌面）。隐私空间只去掉箭头，其余保持原生样式。命中日志以 recents 开头写入 island-diag.log。",
+        text = "需在 LSPosed 中给 Vos 勾选「系统桌面」（com.bbk.launcher2）。首次勾选作用域或切换「去掉 ▽」后点一次「重启系统桌面」，再打开多任务即可。隐私空间只去掉箭头，其余保持原生样式。命中日志以 recents 开头写入 island-diag.log。",
         color = colors.summary,
     )
 }
@@ -3854,6 +3863,14 @@ private suspend fun hasRoot(): Boolean = withContext(Dispatchers.IO) {
 private fun restartSystemUi() {
     try {
         Runtime.getRuntime().exec(arrayOf("su", "-c", "kill -9 $(pidof com.android.systemui)"))
+    } catch (ignored: Throwable) {
+    }
+}
+
+/** 只强行停止系统桌面；桌面会在回到主屏/打开多任务时重新加载模块，不用软重启。 */
+private fun restartLauncher() {
+    try {
+        Runtime.getRuntime().exec(arrayOf("su", "-c", "am force-stop com.bbk.launcher2"))
     } catch (ignored: Throwable) {
     }
 }

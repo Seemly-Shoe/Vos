@@ -1,5 +1,11 @@
 # 更新日志
 
+## v4.70
+
+### 修复
+- 仿苹果后台首次加载时 `com.vivo.recents.*` 类不在系统桌面自身 classloader（在 Quickstep 插件里），圆角/层叠/清除栏 Hook 第一次查找失败后不再重试，导致只有标签/锁头/卡片头等 View 规则生效、卡片外观没变化；现在看到 `com.vivo.recents.*` 视图时会用它的 classloader 重新安装 Hook
+- 仿苹果后台页新增「重启系统桌面」按钮：用 `am force-stop com.bbk.launcher2`，首次勾选作用域或改开关后点一下即可，不用软重启/重启手机
+
 ## v4.69
 
 ### 新增

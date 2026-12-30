@@ -152,9 +152,8 @@ final class IosRecents {
 
     private static void ensureRecentsHooks(ClassLoader cl) {
         if (cl == null) return;
-        if (recentsLoader == null) recentsLoader = cl;
         try {
-            if (mark("corner")) {
+            if (!HOOKED.contains("corner")) {
                 Class<?> c = cl.loadClass("com.vivo.recents.util.TaskCornerRadius");
                 Method m = c.getDeclaredMethod("get", Context.class, int.class);
                 module.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -170,6 +169,7 @@ final class IosRecents {
                     } catch (Throwable ignored) { }
                     return r;
                 });
+                synchronized (HOOKED) { HOOKED.add("corner"); }
             }
         } catch (Throwable t) { IslandGlass.always("recents corner hook skip " + t); }
         try {
@@ -177,9 +177,10 @@ final class IosRecents {
                     "com.vivo.recents.recents.layoutalg.StackingTaskStackLayoutAlgorithm",
                     "com.vivo.recents.recents.layoutalg.VirtualTaskStackLayoutAlgorithm"};
             for (String sn : stacks) {
-                if (!mark("stack:" + sn)) continue;
+                if (HOOKED.contains("stack:" + sn)) continue;
                 try {
                     Class<?> c = cl.loadClass(sn);
+                    boolean any = false;
                     for (Method m : c.getDeclaredMethods()) {
                         if (!m.getName().equals("getTaskTransform") || m.getParameterTypes().length != 4) continue;
                         module.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -188,7 +189,9 @@ final class IosRecents {
                             try { flatten(r); } catch (Throwable ignored) { }
                             return r;
                         });
+                        any = true;
                     }
+                    if (any) synchronized (HOOKED) { HOOKED.add("stack:" + sn); }
                 } catch (Throwable ignored) { }
             }
         } catch (Throwable t) { IslandGlass.always("recents stack hook fail " + t); }
@@ -293,9 +296,9 @@ final class IosRecents {
     private static void walk(View view, boolean privacyOnly) {
         if (view == null) return;
         String name = view.getClass().getName();
-        if (name.startsWith("com.vivo.recents.") && recentsLoader == null) {
+        if (name.startsWith("com.vivo.recents.")) {
             ClassLoader cl = view.getClass().getClassLoader();
-            if (cl != null) { recentsLoader = cl; ensureRecentsHooks(cl); }
+            if (cl != null && cl != recentsLoader) { recentsLoader = cl; ensureRecentsHooks(cl); }
         }
         if (name.endsWith("TaskLabelView")) {
             applyArrow(view);
