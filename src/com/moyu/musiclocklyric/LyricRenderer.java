@@ -25,6 +25,10 @@ public final class LyricRenderer {
         public int offsetMs = 0;
         public boolean glow = true;
         public int accentColor = 0xFFFFFFFF;
+        public String specialEffect = "none";
+        public int effectStrength = 2;
+        public int animStrength = 1;
+        public String layoutStyle = "classic";
         public int topPct = Keys.D_TOP_PCT;
         public float sizeSp = Keys.D_SIZE_SP;
     }
@@ -84,6 +88,9 @@ public final class LyricRenderer {
     private float scrollVel;
     private float springTarget;
     private boolean animating;
+    private long effectStartMs = 0L;
+    public int focusIndex = -1;
+    public float focusBottomY = 0f;
     private float springOmega = SPRING_OMEGA_BOUNCE;
     private float springZeta = SPRING_ZETA_BOUNCE;
     private long lastFrameMs;
@@ -157,9 +164,11 @@ public final class LyricRenderer {
         lastPosMs = posMs;
 
         if (newFocus != focus) {
+            effectStartMs = now;
             float target = layout.tops[newFocus];
             int oldFocus = focus;
             focus = newFocus;
+            focusIndex = newFocus;
             boolean first = oldFocus < 0;
             boolean backward = oldFocus >= 0 && newFocus < oldFocus;
             float dist = target - scrollPx;
@@ -248,7 +257,75 @@ public final class LyricRenderer {
                 drawUpcomingLine(canvas, ll, lineTop, lineLeft, bottomY, i - focus, rowH, style.lyricBlur);
             }
         }
+        if (focusIndex >= 0 && focusIndex < layout.lines.size()) {
+            LineLayout fl = layout.lines.get(focusIndex);
+            focusBottomY = anchorY + (layout.tops[focusIndex] - scrollPx) + fl.height;
+        }
+        drawSpecialEffect(canvas, w, h, anchorY, rowH, style, now);
         canvas.restore();
+    }
+
+    /** 2.1.1 换行/逐词特效：连击 / 震爆 / 像素爆破 / 碎片飞散（轻量复刻，保留我们的换行排版）。 */
+    private void drawSpecialEffect(Canvas canvas, int w, int h, float anchorY, float rowH, Style style, long now) {
+        String eff = style.specialEffect == null ? "none" : style.specialEffect;
+        if ("none".equals(eff) || effectStartMs <= 0L) return;
+        float t = (now - effectStartMs) / 760f;
+        if (t < 0f || t > 1f) return;
+        float strength = 1f + 0.25f * Math.max(0, Math.min(3, style.effectStrength));
+        int accent = style.accentColor;
+        float cx = w * 0.82f;
+        float cy = anchorY + rowH * 0.5f;
+        int alpha = Math.round(255f * (1f - t));
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2.2f * curDensity);
+        if ("combo".equals(eff)) {
+            for (int i = 0; i < 3; i++) {
+                float p = Math.max(0f, t - i * 0.12f);
+                if (p <= 0f || p >= 1f) continue;
+                float r = (10f + 42f * p) * strength * curDensity;
+                paint.setColor(Color.argb(Math.round(alpha * (1f - p * 0.5f)), Color.red(accent), Color.green(accent), Color.blue(accent)));
+                canvas.drawCircle(cx, cy, r, paint);
+            }
+        } else if ("impact".equals(eff)) {
+            paint.setStrokeWidth(3f * curDensity);
+            for (int i = 0; i < 2; i++) {
+                float p = Math.max(0f, t - i * 0.16f);
+                if (p <= 0f || p >= 1f) continue;
+                float r = (16f + 70f * p) * strength * curDensity;
+                paint.setColor(Color.argb(Math.round(alpha * (1f - p * 0.6f)), 255, 255, 255));
+                canvas.drawCircle(cx, cy, r, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            for (int i = 0; i < 12; i++) {
+                double a = Math.PI * 2 * i / 12 + 0.3;
+                float r = (18f + 90f * t) * strength * curDensity;
+                float x = cx + (float) Math.cos(a) * r, y = cy + (float) Math.sin(a) * r;
+                paint.setColor(Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent)));
+                canvas.drawCircle(x, y, 2.4f * curDensity * (1f - t * 0.5f), paint);
+            }
+        } else if ("pixel".equals(eff)) {
+            paint.setStyle(Paint.Style.FILL);
+            for (int i = 0; i < 18; i++) {
+                double a = Math.PI * 2 * i / 18 + 0.15;
+                float r = (24f + 130f * t) * strength * curDensity;
+                float x = cx + (float) Math.cos(a) * r, y = cy + (float) Math.sin(a) * r * 0.8f;
+                float sz = (5f + (i % 3) * 2f) * curDensity * (1f - t * 0.4f);
+                paint.setColor(Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent)));
+                canvas.drawRect(x - sz / 2, y - sz / 2, x + sz / 2, y + sz / 2, paint);
+            }
+        } else if ("shard".equals(eff)) {
+            paint.setStrokeWidth(2.6f * curDensity);
+            for (int i = 0; i < 10; i++) {
+                double a = Math.PI * 2 * i / 10;
+                float r0 = (10f + 50f * t) * curDensity;
+                float r1 = r0 + 26f * curDensity * (1f - t * 0.4f);
+                paint.setColor(Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent)));
+                canvas.drawLine(cx + (float) Math.cos(a) * r0, cy + (float) Math.sin(a) * r0,
+                        cx + (float) Math.cos(a) * r1, cy + (float) Math.sin(a) * r1, paint);
+            }
+        }
+        paint.setStyle(Paint.Style.FILL);
     }
 
     // ------------------------------------------------------------------ 当前行（顶部槽位）

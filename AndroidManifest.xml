@@ -70,5 +70,16 @@
             android:name=".CcSettingsProvider"
             android:authorities="com.vos.iosbar.controlcenter.set"
             android:exported="true" />
-    </application>
+            <activity
+            android:name=".MllActionActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="musiclocklyric" android:host="action" />
+            </intent-filter>
+        </activity>
+</application>
 </manifest>

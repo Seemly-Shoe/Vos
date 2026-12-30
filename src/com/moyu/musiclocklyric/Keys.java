@@ -22,6 +22,16 @@ public final class Keys {
     public static final String K_EFFECT_STRENGTH = "effect_strength";
     public static final String K_LAYOUT_STYLE = "layout_style";
     public static final String K_VINYL_DIM_BG = "vinyl_dim_bg";
+    public static final String K_SPECIAL_EFFECT = "special_effect";
+    public static final String K_ANIM_STRENGTH = "anim_strength";
+    public static final String K_TRANSLATE_ENABLED = "translate_enabled";
+    public static final String K_TRANSLATE_URL = "translate_url";
+    public static final String K_TRANSLATE_KEY = "translate_key";
+    public static final String K_TRANSLATE_MODEL = "translate_model";
+    public static final String K_TRANSLATE_LANG = "translate_lang";
+    public static final String K_CUSTOM_APIS = "custom_apis";
+    public static final String K_COVER_ACCENT = "cover_accent";
+    public static final String K_PLUGINS = "plugin_packs";
     public static final String K_ONLINE = "online";
     public static final String K_LYRIC_BLUR = "lyric_blur";
     public static final String K_TOP_PCT = "top_pct";
@@ -48,6 +58,17 @@ public final class Keys {
     public static final int D_EFFECT_STRENGTH = 2;
     public static final String D_LAYOUT_STYLE = "classic";
     public static final boolean D_VINYL_DIM_BG = false;
+    public static final String D_SPECIAL_EFFECT = "none";
+    public static final int D_ANIM_STRENGTH = 1;
+    public static final boolean D_TRANSLATE_ENABLED = false;
+    public static final String D_TRANSLATE_URL = "";
+    public static final String D_TRANSLATE_KEY = "";
+    public static final String D_TRANSLATE_MODEL = "gpt-4o-mini";
+    public static final String D_TRANSLATE_LANG = "中文";
+    public static final String D_CUSTOM_APIS = "";
+    public static final boolean D_COVER_ACCENT = false;
+    public static final String D_PLUGINS = "[]";
+    public static final int EFFECT_STRENGTH_MAX = 3;
     public static final int D_TOP_PCT = 20;
     public static final int D_SIZE_SP = 24;
 

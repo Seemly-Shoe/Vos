@@ -33,6 +33,14 @@ public final class XConfig {
     public static volatile int effectStrength = Keys.D_EFFECT_STRENGTH;
     public static volatile String layoutStyle = Keys.D_LAYOUT_STYLE;
     public static volatile boolean vinylDimBg = Keys.D_VINYL_DIM_BG;
+    public static volatile String specialEffect = Keys.D_SPECIAL_EFFECT;
+    public static volatile int animStrength = Keys.D_ANIM_STRENGTH;
+    public static volatile boolean translateEnabled = Keys.D_TRANSLATE_ENABLED;
+    public static volatile String translateUrl = Keys.D_TRANSLATE_URL;
+    public static volatile String translateKey = Keys.D_TRANSLATE_KEY;
+    public static volatile String translateModel = Keys.D_TRANSLATE_MODEL;
+    public static volatile String translateLang = Keys.D_TRANSLATE_LANG;
+    public static volatile String customApis = Keys.D_CUSTOM_APIS;
     public static volatile int topPct = Keys.D_TOP_PCT;
     public static volatile int sizeSp = Keys.D_SIZE_SP;
 
@@ -54,6 +62,10 @@ public final class XConfig {
                 MllLog.w(TAG, "pref listener failed", t);
             }
         }
+    }
+
+    private static String str(Object o, String def) {
+        return o == null ? def : o.toString();
     }
 
     private static int parseColor(Object o) {
@@ -112,6 +124,15 @@ public final class XConfig {
             Object ls = p.getAll().get(Keys.K_LAYOUT_STYLE);
             layoutStyle = ls == null ? Keys.D_LAYOUT_STYLE : ls.toString();
             vinylDimBg = Keys.parseBool(p.getAll().get(Keys.K_VINYL_DIM_BG), Keys.D_VINYL_DIM_BG);
+            Object se = p.getAll().get(Keys.K_SPECIAL_EFFECT);
+            specialEffect = se == null ? Keys.D_SPECIAL_EFFECT : se.toString();
+            animStrength = Keys.parseInt(p.getAll().get(Keys.K_ANIM_STRENGTH), Keys.D_ANIM_STRENGTH, 0, 2);
+            translateEnabled = Keys.parseBool(p.getAll().get(Keys.K_TRANSLATE_ENABLED), Keys.D_TRANSLATE_ENABLED);
+            translateUrl = str(p.getAll().get(Keys.K_TRANSLATE_URL), Keys.D_TRANSLATE_URL);
+            translateKey = str(p.getAll().get(Keys.K_TRANSLATE_KEY), Keys.D_TRANSLATE_KEY);
+            translateModel = str(p.getAll().get(Keys.K_TRANSLATE_MODEL), Keys.D_TRANSLATE_MODEL);
+            translateLang = str(p.getAll().get(Keys.K_TRANSLATE_LANG), Keys.D_TRANSLATE_LANG);
+            customApis = str(p.getAll().get(Keys.K_CUSTOM_APIS), Keys.D_CUSTOM_APIS);
             topPct = Keys.parseInt(p.getAll().get(Keys.K_TOP_PCT), Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX);
             sizeSp = Keys.parseInt(p.getAll().get(Keys.K_SIZE_SP), Keys.D_SIZE_SP, Keys.SIZE_MIN, Keys.SIZE_MAX);
         } catch (Throwable t) {
