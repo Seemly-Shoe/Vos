@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.79"
+private const val VERSION = "v4.80"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -3583,7 +3583,6 @@ private fun LyricColorEditor(
 @Composable
 private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
     var lyricOn by remember { mutableStateOf(Remote.flag("island_lyric_on", true)) }
-    var nativeLyric by remember { mutableStateOf(Remote.flag("island_native_lyric", false)) }
     var tplShow by remember { mutableStateOf(Remote.flag("island_tpl_show", true)) }
     var tplLeft by remember { mutableIntStateOf(Remote.number("island_tpl_left_mode", 1, 0, 7)) }
     var tplRight by remember { mutableIntStateOf(Remote.number("island_tpl_right_mode", 7, 0, 7)) }
@@ -3612,15 +3611,7 @@ private fun LyricsDetail(colors: CouiPageColors, ready: Boolean) {
         SwitchRow("歌词", "关掉后不再取歌词，岛里恢复系统原样", lyricOn, ready) { v ->
             if (Remote.put("island_lyric_on", if (v) "1" else "0")) lyricOn = v
         }
-        Divider()
-        SwitchRow(
-            "原生原子岛歌词",
-            "打开后不再接管系统胶囊，恢复 vivo 原生原子岛歌词显示；关闭保持我们的自绘歌词",
-            nativeLyric,
-            ready && lyricOn,
-        ) { v ->
-            if (Remote.put("island_native_lyric", if (v) "1" else "0")) nativeLyric = v
-        }
+
         Divider()
         SwitchRow("把歌词注入原子岛", "关掉后岛里不再显示歌词", tplShow, ready && lyricOn) { v ->
             if (Remote.put("island_tpl_show", if (v) "1" else "0")) tplShow = v

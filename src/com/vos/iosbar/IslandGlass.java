@@ -49,7 +49,7 @@ final class IslandGlass {
     }
 
     /** 不管诊断开关，直接写一行（只用在一次性的结构 dump 上）。 */
-    static final String BUILD = "v4.79";
+    static final String BUILD = "v4.80";
 
     /** 两个落盘点：外部目录不行就写插件自己的外部私有目录。 */
     private static void writeLog(String line) {
@@ -409,8 +409,9 @@ final class IslandGlass {
                                     fixContent(self);
                                     fixCharging(self);
                                     updateTextInvert(self); // 小胶囊文字随背景亮度反色
-                                    IslandLyrics.tick(self); // 音乐岛第二行显示歌词
                                 }
+                                // 歌词不依赖玻璃开关：玻璃关掉时也在系统原生岛上显示歌词
+                                IslandLyrics.tick(self);
                             } catch (Throwable ignored) {
                             }
                             return r;
@@ -458,14 +459,17 @@ final class IslandGlass {
             module.hook(attach).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object r = chain.proceed();
                 Object self = chain.getThisObject();
-                if (!on || !(self instanceof android.view.View)) return r;
+                if (!(self instanceof android.view.View)) return r;
                 if (!isContainer(self.getClass())) return r;
                 final android.view.View v = (android.view.View) self;
-                CTX = new java.lang.ref.WeakReference<>(v.getContext());
+                // 歌词容器与玻璃解耦：玻璃关闭也挂歌词层，显示在系统原生原岛上
                 IslandLyrics.onContainer(v);
-                note("container attached: " + v.getClass().getSimpleName());
-                for (long delay : new long[]{0L, 260L, 700L}) {
-                    v.postDelayed(() -> applyGlass(module, v), delay);
+                if (on) {
+                    CTX = new java.lang.ref.WeakReference<>(v.getContext());
+                    note("container attached: " + v.getClass().getSimpleName());
+                    for (long delay : new long[]{0L, 260L, 700L}) {
+                        v.postDelayed(() -> applyGlass(module, v), delay);
+                    }
                 }
                 return r;
             });
