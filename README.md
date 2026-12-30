@@ -2,7 +2,7 @@
 
 > 仿 iOS 状态栏、原子岛玻璃、歌词与通知增强。适用于 vivo OriginOS 7（Android 17）+ LSPosed。
 >
-> 当前版本：**v4.65**（versionCode 467）
+> 当前版本：**v4.66**（versionCode 468）
 >
 > 构建：`/opt/gradle-9.9.3/bin/gradle assembleRelease`（Gradle 9.9.3 + AGP 内置 Kotlin + Jetpack Compose + COUI-Kit）
 
@@ -31,6 +31,7 @@
 
 - 原生控制中心 / 通知中心面板玻璃：背景强度、模糊、折射强度 / 范围、边缘高光强度 / 宽度、控制中心背景色调
 - 音量面板玻璃：模糊 / 折射
+- 方向光描边（黑边 / 高光）开关，默认关；参数每 700ms 自动对齐实时生效
 - 直接使用 LiquidVivo 的 OriginOS 7 原生面板 Hook + `glass-renderer` 渲染库；不改磁贴布局
 - 不做桌面 / 文件夹 / 搜索 / 最近任务 / 系统 App 底栏 / 原子岛胶囊材质统一
 - 作者 Sleep-jay（LiquidVivo 2.3.119 快照，GPL-3.0）；首次使用或切换总开关需重启系统界面并确保 vivo 系统界面插件进程加载

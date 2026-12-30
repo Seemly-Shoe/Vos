@@ -41,7 +41,7 @@ object Os7PanelHooker : AppHooker {
                 "tint" to "os7_panel_glass_control_background_tint",
             ).joinToString(",") { (n, k) ->
                 n + "=" + p.getInt(k, Os7PanelGlass.defaultPercent(k))
-            })
+            } + ",rim=" + p.getBoolean("liquidglass_directional_rim", false))
         }.onFailure {
             module.logE("Os7PanelGlass", "install failed pkg=${param.packageName}: $it")
         }

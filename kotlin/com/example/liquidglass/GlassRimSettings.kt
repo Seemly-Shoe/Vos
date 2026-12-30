@@ -9,7 +9,7 @@ import java.util.WeakHashMap
 /** Process-local copy of the shared preference. Drawing never reads preferences. */
 object GlassRimSettings {
     const val KEY = "liquidglass_directional_rim"
-    const val DEFAULT = true
+    const val DEFAULT = false
     internal const val CONTRAST_AGSL = """
         float3 directionalRimLighting(float d, float2 n, float facing, float cov, float bright,
                                        float rimLimit, float strength) {

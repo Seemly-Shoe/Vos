@@ -14,6 +14,7 @@ import java.lang.ref.WeakReference
 import com.LiquidVivo.xposed.hooks.launcher.Os7HomeGlass
 import com.LiquidVivo.xposed.HookEntry
 import com.LiquidVivo.xposed.HookPrefsShards
+import com.LiquidVivo.xposed.ShardedSharedPreferences
 import com.LiquidVivo.xposed.OriginOsCompatibility
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Field
@@ -21,6 +22,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicLong
+import com.example.liquidglass.GlassRimSettings
 import kotlin.math.roundToInt
 
 internal object Os7PanelGlass {
@@ -133,6 +135,18 @@ internal object Os7PanelGlass {
     private val pendingValues = HashMap<String, Int>()
     private val confirmedAt = HashMap<String, Long>()
     private val readPreferences = Runnable { reload() }
+    private val refreshTicker = object : Runnable {
+        override fun run() {
+            val p = preferences ?: return
+            runCatching {
+                (p as? ShardedSharedPreferences)?.refresh()
+                GlassRimSettings.apply(p.getBoolean(GlassRimSettings.KEY, GlassRimSettings.DEFAULT))
+                if (!homeProcess && !musicProcess) Os7VolumeGlass.refreshFill(p)
+                reload()
+            }
+            main.postDelayed(this, 700L)
+        }
+    }
     private var refreshQueued = false
     private var pendingBackgrounds = false
     private var pendingControlBackdropTint = false
@@ -311,6 +325,10 @@ internal object Os7PanelGlass {
                 main.post(readPreferences)
             }
         }.also(prefs::registerOnSharedPreferenceChangeListener)
+        // 跨进程偏好监听不稳定：每 700ms 重新取一次分片偏好并重放参数，保证滑杆实时生效。
+        runCatching { GlassRimSettings.install(prefs) }
+        main.removeCallbacks(refreshTicker)
+        main.postDelayed(refreshTicker, 700L)
         val hooks = mutableListOf<String>()
         if (musicProcess) {
             Os7MusicGlass.install(module, loader)

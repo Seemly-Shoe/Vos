@@ -153,6 +153,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("折射范围", "折射边缘范围 0–300%", SearchTarget.PanelGlass, "os7_panel_glass_refraction_range 折射范围"),
     e("边缘高光", "玻璃边缘高光强度 / 宽度 0–300%", SearchTarget.PanelGlass, "os7_panel_glass_light os7_panel_glass_light_width 高光 描边"),
     e("控制中心背景色调", "控制中心背景底色叠加强度 0–100%", SearchTarget.PanelGlass, "os7_panel_glass_control_background_tint 色调"),
+    e("方向光描边（黑边 / 高光）", "玻璃轮廓外侧黑色描边 + 白色高光；默认关，关闭后没有黑边", SearchTarget.PanelGlass, "liquidglass_directional_rim 描边 高光 黑边 轮廓"),
     e("音量玻璃模糊 / 折射", "音量面板背景模糊与折射 0–300%", SearchTarget.PanelGlass, "os7_volume_glass_blur_percent os7_volume_glass_refraction_percent 音量"),
 
     // ---------- 工具 ----------

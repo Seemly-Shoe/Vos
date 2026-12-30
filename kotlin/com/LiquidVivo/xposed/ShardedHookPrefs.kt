@@ -47,6 +47,17 @@ class ShardedSharedPreferences internal constructor(
         }
     }
 
+    /**
+     * 丢弃分组缓存：下次读取重新 getRemotePreferences，拿到 app 刚写入的新值。
+     * 本机跨进程 SharedPreferences 监听不稳定，Os7PanelGlass 用定时 refresh 兜底实时生效。
+     */
+    fun refresh() {
+        synchronized(cache) {
+            cache.clear()
+            listenerWrappers.clear()
+        }
+    }
+
     private fun shard(key: String): SharedPreferences? = group(HookPrefsShards.nameFor(key))
 
     private fun legacy(): SharedPreferences? = group(HookEntry.HOOK_PREFS_NAME)

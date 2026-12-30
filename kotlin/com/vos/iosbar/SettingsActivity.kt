@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.65"
+private const val VERSION = "v4.66"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2291,6 +2291,7 @@ private const val LV_LIGHT_WIDTH = "os7_panel_glass_light_width"
 private const val LV_CONTROL_TINT = "os7_panel_glass_control_background_tint"
 private const val LV_VOLUME_BLUR = "os7_volume_glass_blur_percent"
 private const val LV_VOLUME_REFRACTION = "os7_volume_glass_refraction_percent"
+private const val LV_RIM = "liquidglass_directional_rim"
 
 /** LiquidVivo 的远程偏好是 32 分片：按键 hash 路由到 liquidvivo_hooks_shard_N。 */
 private fun lvShardName(key: String): String =
@@ -2345,6 +2346,7 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
     var controlTint by remember(ready) { mutableFloatStateOf(lvReadInt(LV_CONTROL_TINT, 100).toFloat()) }
     var volumeBlur by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_BLUR, 140).toFloat()) }
     var volumeRefraction by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_REFRACTION, 140).toFloat()) }
+    var rim by remember(ready) { mutableStateOf(lvReadBool(LV_RIM, false)) }
 
     Group(colors = colors) {
         SwitchRow(
@@ -2355,6 +2357,18 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
         ) { v ->
             lvPut(LV_ENABLED, v)
             on = v
+        }
+    }
+
+    Group(title = "玻璃描边", colors = colors) {
+        SwitchRow(
+            "方向光描边（黑边 / 高光）",
+            "LiquidVivo 的玻璃轮廓描边：外侧黑色描边 + 白色高光。默认关；关掉后只保留玻璃本体，不会有那圈黑边",
+            rim,
+            ready && on,
+        ) { v ->
+            lvPut(LV_RIM, v)
+            rim = v
         }
     }
 
@@ -2480,7 +2494,7 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Footer(
-        text = "默认参数是一组可见的玻璃强度（模糊/折射/高光 150%、范围 130%），调到 100% 即系统原生外观；滑杆约 1 秒内实时生效。总开关和首次安装需重启系统界面，并确保 vivo 系统界面插件进程已加载。命中日志以 LV 开头写入 island-diag.log。",
+        text = "默认参数是一组可见的玻璃强度（模糊/折射/高光 150%、范围 130%），调到 100% 即系统原生外观；滑杆每 0.7 秒自动对齐一次，基本实时生效。总开关和首次安装需重启系统界面，并确保 vivo 系统界面插件进程已加载。命中日志以 LV 开头写入 island-diag.log。",
         color = colors.summary,
     )
 }
