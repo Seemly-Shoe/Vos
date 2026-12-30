@@ -158,7 +158,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.83"
+private const val VERSION = "v4.84"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -168,14 +168,16 @@ private data class UpdateInfo(val version: String, val url: String, val notes: S
 /** 软件内更新提示：读取 GitHub 最新 Release，比较版本后提示并跳转 APK 直链。 */
 private object UpdateCenter {
     var info by mutableStateOf<UpdateInfo?>(null)
+    var result by mutableStateOf<String?>(null)
+    var checking by mutableStateOf(false)
     private var lastCheck = 0L
-    private var checking = false
 
     fun check(ctx: Context, force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && (checking || now - lastCheck < 6L * 3600L * 1000L)) return
         checking = true
         lastCheck = now
+        result = null
         Thread({
             try {
                 val c = java.net.URL("https://api.github.com/repos/Seemly-Shoe/vos/releases/latest").openConnection() as java.net.HttpURLConnection
@@ -186,10 +188,20 @@ private object UpdateCenter {
                 val code = c.responseCode
                 val body = if (code in 200..299) c.inputStream.bufferedReader().use { it.readText() } else ""
                 c.disconnect()
-                if (body.isEmpty()) return@Thread
+                if (body.isEmpty()) {
+                    if (force) result = "检查更新失败：网络不可用或接口限流，请稍后重试"
+                    return@Thread
+                }
                 val o = org.json.JSONObject(body)
                 val tag = o.optString("tag_name", "").trim()
-                if (tag.isEmpty() || !newer(tag, VERSION)) return@Thread
+                if (tag.isEmpty()) {
+                    if (force) result = "检查更新失败：未读取到版本号"
+                    return@Thread
+                }
+                if (!newer(tag, VERSION)) {
+                    if (force) result = "当前已是最新版本（$VERSION）"
+                    return@Thread
+                }
                 var url = ""
                 val assets = o.optJSONArray("assets")
                 if (assets != null) {
@@ -206,7 +218,7 @@ private object UpdateCenter {
                 val notes = o.optString("body", "").replace("\r", "").trim().take(900)
                 info = UpdateInfo(tag, url, notes)
             } catch (t: Throwable) {
-                // 网络不可用/接口限流时静默，不打扰使用
+                if (force) result = "检查更新失败：网络异常，请稍后重试"
             } finally {
                 checking = false
             }
@@ -663,8 +675,20 @@ private fun Shell() {
         backdrop = backdrop,
     )
 
+    val updateResult = UpdateCenter.result
+    Dialog(
+        visible = updateResult != null,
+        onDismissRequest = { UpdateCenter.result = null },
+        placement = CouiDialogPlacement.Center,
+        title = "检查更新",
+        message = updateResult ?: "",
+        confirmAction = CouiDialogAction(text = "知道了", onClick = { UpdateCenter.result = null }),
+        material = material,
+        backdrop = backdrop,
+    )
+
     LoadingDialog(
-        visible = checking,
+        visible = checking || UpdateCenter.checking,
         message = "正在检查 root 权限…",
         material = material,
         backdrop = backdrop,
