@@ -204,7 +204,8 @@ final class SourceBridge {
         }
     }
     private boolean suppressHeadsUp(StatusBarNotification s){
-        if(!eligible(s)||hostReadyAt<=0||SystemClock.elapsedRealtime()-hostReadyAt>=25000)return false;
+        if(prefs!=null&&!prefs.getBoolean("hide_heads_up",true))return false;
+        if(!eligible(s))return false;
         Notification n=s.getNotification();
         // Preserve the existing OS6 policy, including full-screen events and group summaries.
         return n.fullScreenIntent==null&&hasContent(n);

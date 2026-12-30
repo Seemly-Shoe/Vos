@@ -75,6 +75,7 @@ public final class NotifySettings {
     private static final String K_ENABLED = "enabled";
     private static final String K_SCOPE = "scope_packages";
     private static final String K_SHOW_COUNT = "show_count";
+    private static final String K_HIDE_HEADSUP = "hide_heads_up";
     private static final String K_WIDE = "wide";
     private static final String K_WIDE_WIDTH = "wide_width";
     private static final String K_DOWNLOAD_ISLAND = "download_island";
@@ -345,6 +346,14 @@ public final class NotifySettings {
         applyDisplay(leftDisplay(), v);
     }
 
+    public static boolean hideHeadsUp() {
+        return prefs().getBoolean(K_HIDE_HEADSUP, true);
+    }
+
+    public static void setHideHeadsUp(boolean v) {
+        putBool(K_HIDE_HEADSUP, v);
+    }
+
     public static boolean showCount() {
         return prefs().getBoolean(K_SHOW_COUNT, true);
     }
@@ -594,6 +603,7 @@ public final class NotifySettings {
             remote.edit()
                     .putBoolean(K_ENABLED, local.getBoolean(K_ENABLED, true))
                     .putBoolean(K_SHOW_COUNT, local.getBoolean(K_SHOW_COUNT, true))
+                    .putBoolean(K_HIDE_HEADSUP, local.getBoolean(K_HIDE_HEADSUP, true))
                     .putBoolean(K_WIDE, local.getBoolean(K_WIDE, false))
                     .putInt(K_WIDE_WIDTH, MessageViews.clampFixedWidth(local.getInt(K_WIDE_WIDTH, MessageViews.DEFAULT_FIXED_WIDTH)))
                     .putBoolean(K_DOWNLOAD_ISLAND, local.getBoolean(K_DOWNLOAD_ISLAND, true))

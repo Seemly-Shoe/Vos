@@ -122,6 +122,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("选择应用", "选择哪些应用的消息显示在原子岛（可按应用名称或包名搜索）", SearchTarget.Notify, "scope_packages 选择应用 应用列表 包名 package 作用域 通知"),
     e("左侧显示", "消息岛左侧优先显示联系人头像，取不到时退回应用图标", SearchTarget.Notify, "left_display 消息岛 内容 左侧 联系人头像 应用图标"),
     e("右侧显示", "消息岛右侧显示联系人名字或消息内容；选消息内容时联系人名字自动放到左侧", SearchTarget.Notify, "right_display 消息岛 内容 右侧 联系人名字 消息内容"),
+    e("隐藏原生通知弹窗", "通知上岛时关闭系统原生横幅/悬浮通知，全屏来电等保留", SearchTarget.Notify, "hide_heads_up 通知弹窗 悬浮 横幅 heads-up"),
     e("未读数量", "在消息岛右侧显示消息数量", SearchTarget.Notify, "show_count 消息岛 未读 数量 角标"),
     e("固定原子岛长度", "使用固定的胶囊尺寸，关闭后按内容自动适应；超出可用宽度的文字滚动显示", SearchTarget.Notify, "wide 消息岛 长度 胶囊 自适应 滚动"),
     e("原子岛宽度", "固定胶囊宽度 38%–60%；双岛整体共用该上限，自适应也受同一上下限约束", SearchTarget.Notify, "wide_width 宽度 长度 双岛 侧边小球"),

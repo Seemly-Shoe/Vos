@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.75"
+private const val VERSION = "v4.76"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -893,6 +893,7 @@ private fun NotifyDetail(colors: CouiPageColors, ready: Boolean, onOpenApps: () 
     var leftDisplay by remember { mutableStateOf(NotifySettings.leftDisplay()) }
     var rightDisplay by remember { mutableStateOf(NotifySettings.rightDisplay()) }
     var showCount by remember { mutableStateOf(NotifySettings.showCount()) }
+    var hideHeadsUp by remember { mutableStateOf(NotifySettings.hideHeadsUp()) }
     var wide by remember { mutableStateOf(NotifySettings.wide()) }
     var wideWidth by remember { mutableFloatStateOf(NotifySettings.wideWidth().toFloat()) }
     var downloadIsland by remember { mutableStateOf(NotifySettings.downloadIsland()) }
@@ -948,6 +949,16 @@ private fun NotifyDetail(colors: CouiPageColors, ready: Boolean, onOpenApps: () 
         ) { v ->
             NotifySettings.setRightDisplay(v)
             rightDisplay = v
+        }
+        Divider()
+        SwitchRow(
+            "隐藏原生通知弹窗",
+            "通知上岛时不再弹出系统原生横幅/悬浮通知；全屏来电等仍保留；关闭后原生弹窗照常显示",
+            hideHeadsUp,
+            ready && enabled,
+        ) { v ->
+            NotifySettings.setHideHeadsUp(v)
+            hideHeadsUp = v
         }
         Divider()
         SwitchRow("未读数量", "在消息岛右侧显示消息数量", showCount, ready) { v ->
