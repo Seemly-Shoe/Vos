@@ -347,7 +347,7 @@ public final class NotifySettings {
     }
 
     public static boolean hideHeadsUp() {
-        return prefs().getBoolean(K_HIDE_HEADSUP, true);
+        return prefs().getBoolean(K_HIDE_HEADSUP, false);
     }
 
     public static void setHideHeadsUp(boolean v) {
@@ -603,7 +603,7 @@ public final class NotifySettings {
             remote.edit()
                     .putBoolean(K_ENABLED, local.getBoolean(K_ENABLED, true))
                     .putBoolean(K_SHOW_COUNT, local.getBoolean(K_SHOW_COUNT, true))
-                    .putBoolean(K_HIDE_HEADSUP, local.getBoolean(K_HIDE_HEADSUP, true))
+                    .putBoolean(K_HIDE_HEADSUP, local.getBoolean(K_HIDE_HEADSUP, false))
                     .putBoolean(K_WIDE, local.getBoolean(K_WIDE, false))
                     .putInt(K_WIDE_WIDTH, MessageViews.clampFixedWidth(local.getInt(K_WIDE_WIDTH, MessageViews.DEFAULT_FIXED_WIDTH)))
                     .putBoolean(K_DOWNLOAD_ISLAND, local.getBoolean(K_DOWNLOAD_ISLAND, true))

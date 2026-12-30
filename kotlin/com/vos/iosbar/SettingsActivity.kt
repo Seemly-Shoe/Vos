@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.76"
+private const val VERSION = "v4.77"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -953,7 +953,7 @@ private fun NotifyDetail(colors: CouiPageColors, ready: Boolean, onOpenApps: () 
         Divider()
         SwitchRow(
             "隐藏原生通知弹窗",
-            "通知上岛时不再弹出系统原生横幅/悬浮通知；全屏来电等仍保留；关闭后原生弹窗照常显示",
+            "默认关；打开后通知上岛时不再弹出系统原生横幅/悬浮通知，全屏来电等仍保留",
             hideHeadsUp,
             ready && enabled,
         ) { v ->
