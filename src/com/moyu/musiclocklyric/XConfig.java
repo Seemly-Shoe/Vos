@@ -20,6 +20,7 @@ public final class XConfig {
     public static volatile int bgDim = Keys.D_BG_DIM;
     public static volatile boolean showLyric = Keys.D_SHOW_LYRIC;
     public static volatile boolean wordByWord = Keys.D_WORD_BY_WORD;
+    public static volatile boolean center = Keys.D_CENTER;
     public static volatile boolean bounce = Keys.D_BOUNCE;
     public static volatile boolean online = Keys.D_ONLINE;
     public static volatile int topPct = Keys.D_TOP_PCT;
@@ -71,6 +72,7 @@ public final class XConfig {
             bgDim = Keys.parseInt(p.getAll().get(Keys.K_BG_DIM), Keys.D_BG_DIM, 0, 80);
             showLyric = Keys.parseBool(p.getAll().get(Keys.K_SHOW_LYRIC), Keys.D_SHOW_LYRIC);
             wordByWord = Keys.parseBool(p.getAll().get(Keys.K_WORD_BY_WORD), Keys.D_WORD_BY_WORD);
+            center = Keys.parseBool(p.getAll().get(Keys.K_CENTER), Keys.D_CENTER);
             bounce = Keys.parseBool(p.getAll().get(Keys.K_BOUNCE), Keys.D_BOUNCE);
             online = Keys.parseBool(p.getAll().get(Keys.K_ONLINE), Keys.D_ONLINE);
             topPct = Keys.parseInt(p.getAll().get(Keys.K_TOP_PCT), Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX);

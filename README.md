@@ -2,7 +2,7 @@
 
 > 仿 iOS 状态栏、原子岛玻璃、歌词与通知增强。适用于 vivo OriginOS 7（Android 17）+ LSPosed。
 >
-> 当前版本：**v4.58**（versionCode 460）
+> 当前版本：**v4.59**（versionCode 461）
 >
 > 构建：`/opt/gradle-9.9.3/bin/gradle assembleRelease`（Gradle 9.9.3 + AGP 内置 Kotlin + Jetpack Compose + COUI-Kit）
 
@@ -30,7 +30,7 @@
 ### 音乐锁屏（MusicLockLyric，OS7 适配）
 
 - 锁屏点击原子随身听大封面进入全屏音乐锁屏：整屏专辑封面模糊背景（强度 0–100%、压暗 0–80%）
-- Apple Music 风格逐字歌词：逐字淡入纯白、换行整列弹簧上弹、当前行位置 18–50%、字号 18–36 sp
+- Apple Music 风格逐字歌词：逐字淡入纯白、换行整列弹簧上弹、当前行位置 18–50%、字号 18–36 sp；可切换歌词居中 / 左对齐
 - 歌词来源：播放器内置歌词 + 联网 AMLL / LRCLIB / 网易云匹配
 - 全屏 AOD 下继续显示背景与歌词（4fps 刷新），全屏时保持常亮
 - 原模块由 陌语Moi 开发（MusicLockLyric 1.0.5）；Vos 完成 OriginOS 7 适配与设置页整合

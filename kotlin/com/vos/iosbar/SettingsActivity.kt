@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.58"
+private const val VERSION = "v4.59"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2114,6 +2114,7 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     }
     var showLyric by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_SHOW_LYRIC], Keys.D_SHOW_LYRIC)) }
     var wordByWord by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_WORD_BY_WORD], Keys.D_WORD_BY_WORD)) }
+    var center by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_CENTER], Keys.D_CENTER)) }
     var bounce by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_BOUNCE], Keys.D_BOUNCE)) }
     var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
     var topPct by remember(ready) {
@@ -2182,6 +2183,16 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
         ) { v ->
             mllPut(Keys.K_SHOW_LYRIC, v)
             showLyric = v
+        }
+        Divider()
+        SwitchRow(
+            "歌词居中",
+            "每行歌词水平居中（把歌曲文字居中）；关闭保持左对齐",
+            center,
+            ready && enabled && showLyric,
+        ) { v ->
+            mllPut(Keys.K_CENTER, v)
+            center = v
         }
         Divider()
         SwitchRow(

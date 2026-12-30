@@ -10,6 +10,7 @@ public final class Keys {
     public static final String K_BG_DIM = "bg_dim";
     public static final String K_SHOW_LYRIC = "show_lyric";
     public static final String K_WORD_BY_WORD = "word_by_word";
+    public static final String K_CENTER = "center";
     public static final String K_BOUNCE = "bounce";
     public static final String K_ONLINE = "online";
     public static final String K_TOP_PCT = "top_pct";
@@ -21,6 +22,7 @@ public final class Keys {
     public static final int D_BG_DIM = 32;
     public static final boolean D_SHOW_LYRIC = true;
     public static final boolean D_WORD_BY_WORD = true;
+    public static final boolean D_CENTER = false;
     public static final boolean D_BOUNCE = true;
     public static final boolean D_ONLINE = true;
     public static final int D_TOP_PCT = 20;
