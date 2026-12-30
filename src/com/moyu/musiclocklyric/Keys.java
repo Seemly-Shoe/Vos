@@ -13,6 +13,7 @@ public final class Keys {
     public static final String K_CENTER = "center";
     public static final String K_BOUNCE = "bounce";
     public static final String K_ONLINE = "online";
+    public static final String K_LYRIC_BLUR = "lyric_blur";
     public static final String K_TOP_PCT = "top_pct";
     public static final String K_SIZE_SP = "size_sp";
 
@@ -25,6 +26,7 @@ public final class Keys {
     public static final boolean D_CENTER = false;
     public static final boolean D_BOUNCE = true;
     public static final boolean D_ONLINE = true;
+    public static final boolean D_LYRIC_BLUR = false;
     public static final int D_TOP_PCT = 20;
     public static final int D_SIZE_SP = 24;
 

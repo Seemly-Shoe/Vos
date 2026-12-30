@@ -23,6 +23,7 @@ public final class XConfig {
     public static volatile boolean center = Keys.D_CENTER;
     public static volatile boolean bounce = Keys.D_BOUNCE;
     public static volatile boolean online = Keys.D_ONLINE;
+    public static volatile boolean lyricBlur = Keys.D_LYRIC_BLUR;
     public static volatile int topPct = Keys.D_TOP_PCT;
     public static volatile int sizeSp = Keys.D_SIZE_SP;
 
@@ -75,6 +76,7 @@ public final class XConfig {
             center = Keys.parseBool(p.getAll().get(Keys.K_CENTER), Keys.D_CENTER);
             bounce = Keys.parseBool(p.getAll().get(Keys.K_BOUNCE), Keys.D_BOUNCE);
             online = Keys.parseBool(p.getAll().get(Keys.K_ONLINE), Keys.D_ONLINE);
+            lyricBlur = Keys.parseBool(p.getAll().get(Keys.K_LYRIC_BLUR), Keys.D_LYRIC_BLUR);
             topPct = Keys.parseInt(p.getAll().get(Keys.K_TOP_PCT), Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX);
             sizeSp = Keys.parseInt(p.getAll().get(Keys.K_SIZE_SP), Keys.D_SIZE_SP, Keys.SIZE_MIN, Keys.SIZE_MAX);
         } catch (Throwable t) {

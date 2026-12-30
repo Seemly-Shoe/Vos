@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.62"
+private const val VERSION = "v4.63"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2115,6 +2115,7 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     var showLyric by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_SHOW_LYRIC], Keys.D_SHOW_LYRIC)) }
     var wordByWord by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_WORD_BY_WORD], Keys.D_WORD_BY_WORD)) }
     var center by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_CENTER], Keys.D_CENTER)) }
+    var lyricBlur by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_LYRIC_BLUR], Keys.D_LYRIC_BLUR)) }
     var bounce by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_BOUNCE], Keys.D_BOUNCE)) }
     var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
     var topPct by remember(ready) {
@@ -2187,12 +2188,22 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         SwitchRow(
             "歌词居中",
-            "每行歌词水平居中；居中时左右留白更小，长句尽量保持一句；仍放不下才折行；关闭保持左对齐",
+            "每行歌词水平居中；长句只把这一句略微缩小（最多 78%）保持一句，不动其它行字号；仍放不下才折行；关闭保持左对齐",
             center,
             ready && enabled && showLyric,
         ) { v ->
             mllPut(Keys.K_CENTER, v)
             center = v
+        }
+        Divider()
+        SwitchRow(
+            "歌词模糊",
+            "打开：后续歌词按距离逐级模糊（0.45→6.2 dp，原版效果）；关闭：后续行保持清晰灰字，只有底部淡出区模糊",
+            lyricBlur,
+            ready && enabled && showLyric,
+        ) { v ->
+            mllPut(Keys.K_LYRIC_BLUR, v)
+            lyricBlur = v
         }
         Divider()
         SwitchRow(

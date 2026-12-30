@@ -20,6 +20,7 @@ public final class LyricRenderer {
     public static final class Style {
         public boolean wordByWord = true;
         public boolean center = false;
+        public boolean lyricBlur = false;
         public boolean bounce = true;
         public int topPct = Keys.D_TOP_PCT;
         public float sizeSp = Keys.D_SIZE_SP;
@@ -50,6 +51,8 @@ public final class LyricRenderer {
      * 只有接近底部淡出区时才加模糊（BOTTOM_BLUR_DP），当前行与大部分后续行都是清晰文字。
      */
     private static final float[] NEXT_ALPHA = {0.62f, 0.49f, 0.39f, 0.30f, 0.23f, 0.17f, 0.125f, 0.09f, 0.06f, 0.04f};
+    /** 「歌词模糊」开关打开时：后续行按距离逐级模糊（原版效果，0.45dp → 6.2dp）。 */
+    private static final float[] NEXT_BLUR_DP = {0.45f, 1.15f, 1.95f, 2.8f, 3.6f, 4.3f, 4.9f, 5.4f, 5.8f, 6.2f};
     /** 底部淡出时的最大模糊（dp）；只有进入视口底部渐隐区的行才会用到。 */
     private static final float BOTTOM_BLUR_DP = 6.2f;
 
@@ -130,9 +133,9 @@ public final class LyricRenderer {
             lastPosMs = -1L;
             if (!buildLogged) {
                 buildLogged = true;
-                MllLog.i(TAG, "renderer build code=v4.62 layoutSizePx=" + Math.round(baseSize)
+                MllLog.i(TAG, "renderer build code=v4.63 layoutSizePx=" + Math.round(baseSize)
                         + " center=" + style.center + " marginDp=" + marginDp
-                        + " maxW=" + Math.round(maxW) + " lineBlur=off bottomBlur=" + BOTTOM_BLUR_DP);
+                        + " maxW=" + Math.round(maxW) + " lyricBlur=" + style.lyricBlur + " bottomBlur=" + BOTTOM_BLUR_DP);
             }
         }
 
@@ -237,7 +240,7 @@ public final class LyricRenderer {
             } else if (i < focus) {
                 drawPastLine(canvas, ll, lineTop, anchorY, lineLeft, rowH);
             } else {
-                drawUpcomingLine(canvas, ll, lineTop, lineLeft, bottomY, i - focus, rowH);
+                drawUpcomingLine(canvas, ll, lineTop, lineLeft, bottomY, i - focus, rowH, style.lyricBlur);
             }
         }
         canvas.restore();
@@ -259,13 +262,13 @@ public final class LyricRenderer {
             lineReveal = smooth(t);
         }
         int baseAlpha = Math.round(GRAY_ALPHA * alphaFactor);
-        float baselineOffset = layout.baselineOffset;
+        float baselineOffset = ll.baselineOffset;
 
         for (RowLayout row : ll.rows) {
             if (row.text == null || row.text.isEmpty()) continue;
             float baseline = lineTop + row.top + baselineOffset;
             // 当前行未唱部分：清晰灰字（不模糊，只有移动入位时带一点动态柔化）
-            drawText(canvas, row.text, left, baseline, layout.textSizePx,
+            drawText(canvas, row.text, left, baseline, ll.textSizePx,
                     Color.argb(baseAlpha, 255, 255, 255), extraBlur, true);
             if (wbw) {
                 for (Pos p : row.pos) {
@@ -274,12 +277,12 @@ public final class LyricRenderer {
                     float pr = smooth(clamp01((posMs - tk.startMs) / (float) TOKEN_FADE_MS));
                     if (pr <= 0.001f) continue;
                     int a = Math.round(255f * pr * alphaFactor);
-                    drawText(canvas, tk.text, left + p.x, baseline, layout.textSizePx,
+                    drawText(canvas, tk.text, left + p.x, baseline, ll.textSizePx,
                             Color.argb(a, 255, 255, 255), extraBlur, false);
                 }
             } else if (lineReveal > 0.001f) {
                 int a = Math.round(255f * lineReveal * alphaFactor);
-                drawText(canvas, row.text, left, baseline, layout.textSizePx,
+                drawText(canvas, row.text, left, baseline, ll.textSizePx,
                         Color.argb(a, 255, 255, 255), extraBlur, false);
             }
         }
@@ -297,11 +300,11 @@ public final class LyricRenderer {
         float blurDp = 1.2f + 4.2f * t;
         int alpha = Math.round(255f * fade);
         if (alpha <= 2) return;
-        float baselineOffset = layout.baselineOffset;
+        float baselineOffset = ll.baselineOffset;
         for (RowLayout row : ll.rows) {
             if (row.text == null || row.text.isEmpty()) continue;
             float baseline = lineTop + row.top + baselineOffset;
-            drawText(canvas, row.text, left, baseline, layout.textSizePx,
+            drawText(canvas, row.text, left, baseline, ll.textSizePx,
                     Color.argb(alpha, 255, 255, 255), blurDp, true);
         }
     }
@@ -309,12 +312,18 @@ public final class LyricRenderer {
     // ------------------------------------------------------------------ 后续行：按距离逐级模糊变暗
 
     private void drawUpcomingLine(Canvas canvas, LineLayout ll, float lineTop, float left,
-                                  float bottomY, int dist, float rowH) {
+                                  float bottomY, int dist, float rowH, boolean lyricBlur) {
         if (dist < 1) return;
         int idx = Math.min(dist - 1, NEXT_ALPHA.length - 1);
         float alpha = NEXT_ALPHA[idx];
-        // 后续行不按距离逐级模糊，保持清晰灰字（QQ 音乐居中歌词观感）；只靠透明度区分远近。
+        // 「歌词模糊」开：恢复原版后续行逐级模糊（0.45→6.2dp）；关：后续行保持清晰灰字（QQ 音乐观感）。
         float blurDp = 0f;
+        if (lyricBlur) {
+            blurDp = NEXT_BLUR_DP[idx];
+            if (dist > NEXT_BLUR_DP.length) {
+                blurDp += (dist - NEXT_BLUR_DP.length) * 0.3f;
+            }
+        }
         if (dist > NEXT_ALPHA.length) {
             alpha *= (float) Math.pow(0.72f, dist - NEXT_ALPHA.length);
         }
@@ -328,11 +337,11 @@ public final class LyricRenderer {
         blurDp = blurDp + (BOTTOM_BLUR_DP - blurDp) * (1f - bottomFade);
         int a = Math.round(255f * alpha);
         if (a <= 2) return;
-        float baselineOffset = layout.baselineOffset;
+        float baselineOffset = ll.baselineOffset;
         for (RowLayout row : ll.rows) {
             if (row.text == null || row.text.isEmpty()) continue;
             float baseline = lineTop + row.top + baselineOffset;
-            drawText(canvas, row.text, left, baseline, layout.textSizePx,
+            drawText(canvas, row.text, left, baseline, ll.textSizePx,
                     Color.argb(a, 255, 255, 255), blurDp, true);
         }
     }
@@ -389,6 +398,16 @@ public final class LyricRenderer {
 
     // ------------------------------------------------------------------ 排版
 
+    /** 居中模式下单句放不下时只缩小这一句（最多缩到 78%），不动其它行字号；仍放不下才折行。 */
+    private static final float MIN_LINE_SCALE = 0.78f;
+
+    private float baselineFor(float sizePx, float rowH) {
+        paint.setTypeface(TF_BOLD);
+        paint.setTextSize(sizePx);
+        Paint.FontMetrics fm = paint.getFontMetrics();
+        return (rowH - (fm.descent - fm.ascent)) * 0.5f - fm.ascent;
+    }
+
     private DocLayout buildLayout(LyricDoc doc, float sizePx, float maxW, boolean center) {
         paint.setTypeface(TF_BOLD);
         paint.setTextSize(sizePx);
@@ -398,7 +417,6 @@ public final class LyricRenderer {
         float rowH = sizePx * ROW_HEIGHT_FACTOR;
         // 字形在行高内垂直居中（多行紧凑、行距统一）
         float baselineOffset = (rowH - (fm.descent - fm.ascent)) * 0.5f - fm.ascent;
-        float spaceW = paint.measureText(" ");
         int n = doc.lines.size();
         DocLayout out = new DocLayout(n, rowH, baselineOffset, sizePx);
         float y = 0f;
@@ -412,65 +430,17 @@ public final class LyricRenderer {
                 synthetic.add(new LyricDoc.Token(line.startMs, line.endMs, line.text == null ? "" : line.text));
                 toks = synthetic;
             }
-            // 先按空白切成短语段：能在空格处换行就优先在空格处换行（Apple Music 按句/短语折行）
-            ArrayList<ArrayList<LyricDoc.Token>> segs = new ArrayList<>();
-            ArrayList<LyricDoc.Token> curSeg = new ArrayList<>();
-            for (int k = 0; k < toks.size(); k++) {
-                LyricDoc.Token tk = toks.get(k);
-                String tx = tk == null || tk.text == null ? "" : tk.text;
-                if (tx.isEmpty()) continue;
-                if (tx.trim().isEmpty()) {
-                    if (!curSeg.isEmpty()) {
-                        segs.add(curSeg);
-                        curSeg = new ArrayList<>();
-                    }
-                } else {
-                    curSeg.add(tk);
+            float lineSize = sizePx;
+            ArrayList<RowLayout> rows = buildRows(toks, lineSize, maxW, rowH);
+            if (center) {
+                int guard = 0;
+                while (rowCount(rows) > 1 && lineSize > sizePx * MIN_LINE_SCALE && guard++ < 10) {
+                    float next = lineSize * 0.96f;
+                    if (next < sizePx * MIN_LINE_SCALE) next = sizePx * MIN_LINE_SCALE;
+                    lineSize = next;
+                    rows = buildRows(toks, lineSize, maxW, rowH);
                 }
-            }
-            if (!curSeg.isEmpty()) segs.add(curSeg);
-            ArrayList<RowLayout> rows = new ArrayList<>();
-            rows.add(new RowLayout());
-            if (segs.size() <= 1) {
-                if (segs.size() == 1) appendGreedy(rows, segs.get(0), maxW, rowH);
-            } else {
-                for (int si = 0; si < segs.size(); si++) {
-                    ArrayList<LyricDoc.Token> seg = segs.get(si);
-                    float segW = 0f;
-                    for (int t = 0; t < seg.size(); t++) {
-                        String tx = seg.get(t).text == null ? "" : seg.get(t).text;
-                        segW += paint.measureText(tx);
-                    }
-                    RowLayout row = rows.get(rows.size() - 1);
-                    boolean fitsWhole = segW <= maxW;
-                    if (fitsWhole) {
-                        boolean needSpace = !row.pos.isEmpty();
-                        if (needSpace && row.width + spaceW + segW > maxW) {
-                            row = newRow(rows, rowH);
-                            needSpace = false;
-                        }
-                        if (needSpace) {
-                            row.sb.append(' ');
-                            row.width += spaceW;
-                        }
-                        for (int t = 0; t < seg.size(); t++) {
-                            LyricDoc.Token tk = seg.get(t);
-                            String tx = tk.text == null ? "" : tk.text;
-                            if (tx.isEmpty()) continue;
-                            float tw = paint.measureText(tx);
-                            Pos p = new Pos();
-                            p.token = tk;
-                            p.x = row.width;
-                            p.width = tw;
-                            row.pos.add(p);
-                            row.width += tw;
-                            row.sb.append(tx);
-                        }
-                    } else {
-                        if (!row.pos.isEmpty()) row = newRow(rows, rowH);
-                        appendGreedy(rows, seg, maxW, rowH);
-                    }
-                }
+                rebalanceOrphan(rows, lineSize);
             }
             for (int r = 0; r < rows.size(); r++) {
                 RowLayout row = rows.get(r);
@@ -479,13 +449,91 @@ public final class LyricRenderer {
                 row.text = row.sb.toString();
                 ll.rows.add(row);
             }
-            if (center) rebalanceOrphan(ll.rows, sizePx);
+            ll.textSizePx = lineSize;
+            ll.baselineOffset = baselineFor(lineSize, rowH);
             ll.height = Math.max(1, ll.rows.size()) * rowH;
             out.lines.add(ll);
             out.tops[i] = y;
             y += ll.height;
         }
         return out;
+    }
+
+    private static int rowCount(ArrayList<RowLayout> rows) {
+        int c = 0;
+        for (RowLayout r : rows) {
+            if (!r.pos.isEmpty() || r.sb.length() > 0) c++;
+        }
+        return c;
+    }
+
+    /** 按空白切短语段，再在段内贪心折行；sizePx 可以逐句不同。 */
+    private ArrayList<RowLayout> buildRows(List<LyricDoc.Token> toks, float sizePx, float maxW, float rowH) {
+        paint.setTypeface(TF_BOLD);
+        paint.setTextSize(sizePx);
+        paint.setShader(null);
+        paint.clearShadowLayer();
+        float spaceW = paint.measureText(" ");
+        ArrayList<ArrayList<LyricDoc.Token>> segs = new ArrayList<>();
+        ArrayList<LyricDoc.Token> curSeg = new ArrayList<>();
+        for (int k = 0; k < toks.size(); k++) {
+            LyricDoc.Token tk = toks.get(k);
+            String tx = tk == null || tk.text == null ? "" : tk.text;
+            if (tx.isEmpty()) continue;
+            if (tx.trim().isEmpty()) {
+                if (!curSeg.isEmpty()) {
+                    segs.add(curSeg);
+                    curSeg = new ArrayList<>();
+                }
+            } else {
+                curSeg.add(tk);
+            }
+        }
+        if (!curSeg.isEmpty()) segs.add(curSeg);
+        ArrayList<RowLayout> rows = new ArrayList<>();
+        rows.add(new RowLayout());
+        if (segs.size() <= 1) {
+            if (segs.size() == 1) appendGreedy(rows, segs.get(0), maxW, rowH);
+        } else {
+            for (int si = 0; si < segs.size(); si++) {
+                ArrayList<LyricDoc.Token> seg = segs.get(si);
+                float segW = 0f;
+                for (int t = 0; t < seg.size(); t++) {
+                    String tx = seg.get(t).text == null ? "" : seg.get(t).text;
+                    segW += paint.measureText(tx);
+                }
+                RowLayout row = rows.get(rows.size() - 1);
+                boolean fitsWhole = segW <= maxW;
+                if (fitsWhole) {
+                    boolean needSpace = !row.pos.isEmpty();
+                    if (needSpace && row.width + spaceW + segW > maxW) {
+                        row = newRow(rows, rowH);
+                        needSpace = false;
+                    }
+                    if (needSpace) {
+                        row.sb.append(' ');
+                        row.width += spaceW;
+                    }
+                    for (int t = 0; t < seg.size(); t++) {
+                        LyricDoc.Token tk = seg.get(t);
+                        String tx = tk.text == null ? "" : tk.text;
+                        if (tx.isEmpty()) continue;
+                        float tw = paint.measureText(tx);
+                        Pos p = new Pos();
+                        p.token = tk;
+                        p.x = row.width;
+                        p.width = tw;
+                        row.pos.add(p);
+                        row.width += tw;
+                        row.sb.append(tx);
+                    }
+                } else {
+                    if (!row.pos.isEmpty()) row = newRow(rows, rowH);
+                    appendGreedy(rows, seg, maxW, rowH);
+                }
+            }
+        }
+        return rows;
     }
 
     private void appendGreedy(ArrayList<RowLayout> rows, List<LyricDoc.Token> toks, float maxW, float rowH) {
@@ -563,6 +611,8 @@ public final class LyricRenderer {
         LyricDoc.Line line;
         final ArrayList<RowLayout> rows = new ArrayList<>();
         float height;
+        float textSizePx;
+        float baselineOffset;
     }
 
     private static final class RowLayout {
