@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.72"
+private const val VERSION = "v4.73"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2182,6 +2182,8 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     var effectStrength by remember(ready) {
         mutableIntStateOf(Keys.parseInt(prefs[Keys.K_EFFECT_STRENGTH], Keys.D_EFFECT_STRENGTH, 1, 3))
     }
+    var layoutStyle by remember(ready) { mutableStateOf(prefs[Keys.K_LAYOUT_STYLE]?.toString() ?: Keys.D_LAYOUT_STYLE) }
+    var vinylDimBg by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_VINYL_DIM_BG], Keys.D_VINYL_DIM_BG)) }
     var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
     var topPct by remember(ready) {
         mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_TOP_PCT], Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX).toFloat())
@@ -2238,6 +2240,32 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
             onFinish = { mllPut(Keys.K_BG_DIM, bgDim.roundToInt()) },
             onReset = { bgDim = Keys.D_BG_DIM.toFloat(); mllPut(Keys.K_BG_DIM, Keys.D_BG_DIM) },
         )
+    }
+
+    Group(title = "锁屏歌词样式", colors = colors) {
+        PickerRow(
+            title = "布局样式",
+            summary = "经典全屏模糊：整屏模糊封面 + 顶部歌词；Vinyl 唱片：圆盘封面 + 唱臂 + 专辑纯色背景 + 居中歌词",
+            valueText = if (layoutStyle == "vinyl") "Vinyl 唱片" else "经典全屏模糊",
+            items = listOf(
+                CouiMenuItem(value = "classic", text = "经典全屏模糊", selected = layoutStyle != "vinyl"),
+                CouiMenuItem(value = "vinyl", text = "Vinyl 唱片", selected = layoutStyle == "vinyl"),
+            ),
+            enabled = ready && enabled,
+        ) { v ->
+            mllPut(Keys.K_LAYOUT_STYLE, v)
+            layoutStyle = v
+        }
+        Divider()
+        SwitchRow(
+            "Vinyl 背景压暗",
+            "Vinyl 样式下在专辑纯色背景上叠一层约 29% 压暗",
+            vinylDimBg,
+            ready && enabled && layoutStyle == "vinyl",
+        ) { v ->
+            mllPut(Keys.K_VINYL_DIM_BG, v)
+            vinylDimBg = v
+        }
     }
 
     Group(title = "主题与高亮", colors = colors) {
@@ -2445,7 +2473,7 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     }
 
     Footer(
-        text = "在锁屏点击原子随身听大封面进入全屏音乐锁屏；修改后约 1 秒生效。全屏 AOD 下歌词按 4fps 刷新。本批已含 2.1.1 的居中/后续行模糊/偏移/弹跳预设/主题高亮色/柔光/震动；Vinyl 布局、特效、AI 翻译、自定义 API、插件包下一批继续。",
+        text = "在锁屏点击原子随身听大封面进入全屏音乐锁屏；修改后约 1 秒生效。全屏 AOD 下歌词按 4fps 刷新。本批已含 2.1.1 的 Vinyl 唱片布局、主题高亮色/柔光/震动、居中/后续行模糊/偏移/弹跳预设；换行逻辑保留我们的单句自适应/块居中；特效、AI 翻译、自定义 API、插件包下一批继续。",
         color = colors.summary,
     )
 }

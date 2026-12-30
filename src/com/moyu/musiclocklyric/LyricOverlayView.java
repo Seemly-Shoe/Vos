@@ -473,13 +473,13 @@ public final class LyricOverlayView extends View {
     private LyricRenderer.Style buildStyle() {
         LyricRenderer.Style s = new LyricRenderer.Style();
         s.wordByWord = XConfig.wordByWord;
-        s.center = XConfig.center;
+        s.center = "vinyl".equals(XConfig.layoutStyle) ? true : XConfig.center;
         s.lyricBlur = XConfig.lyricBlur;
         s.bounceMode = XConfig.bounceMode;
         s.offsetMs = XConfig.offsetMs;
         s.glow = XConfig.glow;
         s.accentColor = XConfig.accentColor;
-        s.topPct = XConfig.topPct;
+        s.topPct = "vinyl".equals(XConfig.layoutStyle) ? 48 : XConfig.topPct;
         s.sizeSp = XConfig.sizeSp;
         return s;
     }
@@ -490,8 +490,13 @@ public final class LyricOverlayView extends View {
         if (w <= 0 || h <= 0) return;
         float density = getResources().getDisplayMetrics().density;
         float sp = getResources().getDisplayMetrics().scaledDensity;
-        // 先整屏绘制模糊专辑封面背景（替换原生封面显示）
-        if (CoverBackground.shouldReplace()) {
+        boolean vinyl = "vinyl".equals(XConfig.layoutStyle);
+        // 先整屏绘制背景：经典=模糊封面；Vinyl=专辑纯色背景 + 黑胶唱片/唱臂
+        if (vinyl) {
+            CoverBackground.drawVinylSolid(canvas, w, h, XConfig.vinylDimBg);
+            float rot = (android.os.SystemClock.uptimeMillis() / 18f) % 360f;
+            VinylArt.draw(canvas, w, h, CoverBackground.cover(), rot, density);
+        } else if (CoverBackground.shouldReplace()) {
             CoverBackground.draw(canvas, w, h, density);
         }
         // 退出 AOD 后即使当前走的是低频 tick，也在首次绘制时立刻恢复 60fps 歌词动画

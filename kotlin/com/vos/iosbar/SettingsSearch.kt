@@ -144,6 +144,8 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("后续行模糊", "后续歌词模糊程度 0–100；0 清晰 / 100 最柔", SearchTarget.MusicLock, "music_lock_lyric lyric_blur 模糊 歌词"),
     e("弹跳预设", "无 / 丝滑 / Apple / Q 弹 / 果冻 五种换行弹簧", SearchTarget.MusicLock, "music_lock_lyric bounce_mode 弹跳 弹簧 回弹"),
     e("全局歌词偏移", "正值提前、负值延后，每格 50ms，-2000..2000", SearchTarget.MusicLock, "music_lock_lyric offset_ms 偏移 延迟"),
+    e("布局样式", "经典全屏模糊 / Vinyl 唱片（圆盘封面 + 唱臂 + 专辑纯色背景）", SearchTarget.MusicLock, "music_lock_lyric layout_style vinyl 唱片 布局"),
+    e("Vinyl 背景压暗", "Vinyl 样式下在专辑纯色背景上叠 29% 压暗", SearchTarget.MusicLock, "music_lock_lyric vinyl_dim_bg 唱片 压暗"),
     e("主题预设", "Apple/Frost/Ember/Neon/Film/Cover/Arcade 高亮色与柔光弹跳", SearchTarget.MusicLock, "music_lock_lyric theme_id accent_color 主题 高亮 柔光"),
     e("高亮柔光", "当前行文字带同色柔光", SearchTarget.MusicLock, "music_lock_lyric glow 柔光 高亮"),
     e("换行震动模式", "关闭 / 系统轻震 / 软件特调双击脉冲", SearchTarget.MusicLock, "music_lock_lyric haptic_mode 震动 马达"),

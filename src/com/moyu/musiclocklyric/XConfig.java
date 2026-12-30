@@ -31,6 +31,8 @@ public final class XConfig {
     public static volatile String themeId = Keys.D_THEME_ID;
     public static volatile int hapticMode = Keys.D_HAPTIC_MODE;
     public static volatile int effectStrength = Keys.D_EFFECT_STRENGTH;
+    public static volatile String layoutStyle = Keys.D_LAYOUT_STYLE;
+    public static volatile boolean vinylDimBg = Keys.D_VINYL_DIM_BG;
     public static volatile int topPct = Keys.D_TOP_PCT;
     public static volatile int sizeSp = Keys.D_SIZE_SP;
 
@@ -107,6 +109,9 @@ public final class XConfig {
             themeId = th == null ? Keys.D_THEME_ID : th.toString();
             hapticMode = Keys.parseInt(p.getAll().get(Keys.K_HAPTIC_MODE), Keys.D_HAPTIC_MODE, 0, 2);
             effectStrength = Keys.parseInt(p.getAll().get(Keys.K_EFFECT_STRENGTH), Keys.D_EFFECT_STRENGTH, 1, 3);
+            Object ls = p.getAll().get(Keys.K_LAYOUT_STYLE);
+            layoutStyle = ls == null ? Keys.D_LAYOUT_STYLE : ls.toString();
+            vinylDimBg = Keys.parseBool(p.getAll().get(Keys.K_VINYL_DIM_BG), Keys.D_VINYL_DIM_BG);
             topPct = Keys.parseInt(p.getAll().get(Keys.K_TOP_PCT), Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX);
             sizeSp = Keys.parseInt(p.getAll().get(Keys.K_SIZE_SP), Keys.D_SIZE_SP, Keys.SIZE_MIN, Keys.SIZE_MAX);
         } catch (Throwable t) {

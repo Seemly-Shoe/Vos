@@ -83,6 +83,29 @@ public final class CoverBackground {
      * 捕获到专辑封面（来自 AlbumBlurView.updateBitmap style == 1）。
      * 原生 AlbumBlurView 会在 releaseCacheBitmap 时 recycle copyBitmap，因此这里必须立刻复制一份自有位图。
      */
+    public static Bitmap cover() { return source; }
+
+    private static int vinylColor = 0xFF141414;
+    private static int vinylColorVer = -1;
+
+    /** Vinyl 布局：专辑主色纯色背景（取封面平均色），可叠 29% 压暗。 */
+    public static void drawVinylSolid(Canvas canvas, int w, int h, boolean dim) {
+        Bitmap src = source;
+        if (src != null && !src.isRecycled() && vinylColorVer != sourceVer) {
+            try {
+                Bitmap tiny = Bitmap.createScaledBitmap(src, 16, 16, false);
+                long r = 0, g = 0, b = 0; int n = 0;
+                for (int y = 0; y < tiny.getHeight(); y++) for (int x = 0; x < tiny.getWidth(); x++) {
+                    int c = tiny.getPixel(x, y); r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255; n++;
+                }
+                if (tiny != src) tiny.recycle();
+                if (n > 0) { vinylColor = 0xFF000000 | ((int)(r/n) << 16) | ((int)(g/n) << 8) | (int)(b/n); vinylColorVer = sourceVer; }
+            } catch (Throwable ignored) { }
+        }
+        canvas.drawColor(vinylColor);
+        if (dim) canvas.drawColor(0x4D000000);
+    }
+
     public static void onCover(Bitmap bmp) {
         if (bmp == null || bmp.isRecycled()) return;
         Bitmap own;

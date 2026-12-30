@@ -20,6 +20,8 @@ public final class Keys {
     public static final String K_THEME_ID = "theme_id";
     public static final String K_HAPTIC_MODE = "haptic_mode";
     public static final String K_EFFECT_STRENGTH = "effect_strength";
+    public static final String K_LAYOUT_STYLE = "layout_style";
+    public static final String K_VINYL_DIM_BG = "vinyl_dim_bg";
     public static final String K_ONLINE = "online";
     public static final String K_LYRIC_BLUR = "lyric_blur";
     public static final String K_TOP_PCT = "top_pct";
@@ -44,6 +46,8 @@ public final class Keys {
     public static final String D_THEME_ID = "apple";
     public static final int D_HAPTIC_MODE = 0;
     public static final int D_EFFECT_STRENGTH = 2;
+    public static final String D_LAYOUT_STYLE = "classic";
+    public static final boolean D_VINYL_DIM_BG = false;
     public static final int D_TOP_PCT = 20;
     public static final int D_SIZE_SP = 24;
 
