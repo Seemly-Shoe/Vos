@@ -20,6 +20,7 @@ internal enum class SearchTarget(val label: String) {
     Island("原子岛样式"),
     Lyrics("原子岛歌词"),
     Notify("原子岛通知"),
+    MusicLock("音乐锁屏"),
     Tools("工具"),
     About("关于"),
     Licenses("开源声明"),
@@ -132,6 +133,15 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("消息常驻", "消息保留至点击、关闭或原通知移除", SearchTarget.Notify, "permanent 停留与消失 常驻 停留 消息"),
     e("停留时间", "消息在原子岛停留时间（3–30 秒）", SearchTarget.Notify, "show_seconds 停留与消失 停留 秒 消失 超时"),
 
+    // ---------- 音乐锁屏 ----------
+    e("音乐锁屏歌词", "锁屏大封面全屏显示专辑模糊背景与 Apple Music 风格逐字歌词", SearchTarget.MusicLock, "music_lock_lyric enabled 锁屏 音乐 歌词 全屏 模糊 封面"),
+    e("全屏专辑封面模糊", "锁屏大封面全屏时用整屏专辑封面模糊背景，可调强度与压暗", SearchTarget.MusicLock, "music_lock_lyric blur_bg bg_strength bg_dim 模糊 强度 压暗 封面"),
+    e("逐字歌词", "当前行按字 / 词时间戳逐字淡入纯白，关闭后整行一起淡白", SearchTarget.MusicLock, "music_lock_lyric word_by_word 逐字 歌词"),
+    e("弹跳动画", "换行时整列歌词弹簧上滑，带约 6% 过冲；关闭为平滑滚动", SearchTarget.MusicLock, "music_lock_lyric bounce 弹跳 动画 弹簧"),
+    e("联网获取逐字歌词", "从 AMLL / LRCLIB / 网易云匹配逐字歌词，内置歌词为空时使用", SearchTarget.MusicLock, "music_lock_lyric online 联网 在线 歌词 AMLL LRCLIB 网易云"),
+    e("当前行位置", "当前行顶部距屏幕顶部的位置（18%–50%）", SearchTarget.MusicLock, "music_lock_lyric top_pct 位置 当前行"),
+    e("歌词字号", "全屏音乐锁屏歌词字号（18–36 sp）", SearchTarget.MusicLock, "music_lock_lyric size_sp 字号 大小"),
+
     // ---------- 工具 ----------
     e("重启系统界面", "只重启系统界面，不重启手机；状态栏没刷新时点这里", SearchTarget.Tools, "设置 工具 重启 restart systemui root 状态栏"),
     e("备份配置", "把当前所有设置存成 JSON，放在手机 Download 目录", SearchTarget.Tools, "设置 工具 备份 backup json 导出 配置"),
@@ -219,6 +229,7 @@ internal fun searchTargetIcon(target: SearchTarget): ImageVector = when (target)
     SearchTarget.Island -> ImageVector.vectorResource(R.drawable.ic_ui_island)
     SearchTarget.Lyrics -> ImageVector.vectorResource(R.drawable.ic_ui_lyrics)
     SearchTarget.Notify -> CouiIcons.Filled.Bell
+    SearchTarget.MusicLock -> ImageVector.vectorResource(R.drawable.ic_set_20_lock)
     SearchTarget.Tools -> CouiIcons.Filled.Setting
     SearchTarget.About -> CouiIcons.Outlined.Info
     SearchTarget.Licenses -> CouiIcons.Filled.BookOpen

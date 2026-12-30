@@ -1,5 +1,20 @@
 # 更新日志
 
+## v4.57
+
+### 新增
+- 「音乐锁屏」功能：接入 MusicLockLyric（作者 陌语Moi）的锁屏全屏音乐背景与 Apple Music 风格逐字歌词
+  - 全屏专辑封面模糊背景（强度 0–100%、压暗 0–80%）
+  - 逐字歌词 / 弹跳动画 / 当前行位置 18–50% / 字号 18–36 sp
+  - 歌词来源：内置歌词 + 联网 AMLL / LRCLIB / 网易云匹配
+  - 全屏 AOD 下 4fps 刷新、常亮保持
+- 功能页新增「音乐锁屏」入口；设置页新增对应设置组；关于页补充作者署名
+
+### OS7 适配
+- 原模块基线为 OriginOS 6；OS7 的原子随身听状态类 `s4.d0` 已不存在，改为在系统界面进程读取 MediaSession（歌名 / 歌手 / 播放状态 / 进度 / 时长 / 媒体自带歌词）
+- `AlbumBlurView.immersiveLayout` 与 `onAodStateChange` 在 OS7 移到父类 `BaseAlbumBlurView`，Hook 改为沿父类查找
+- 保留插件 AOD 刷新兜底路径（KeyguardMusicWidgetManager.mMusicCallback）
+
 ## v4.56
 
 ### 调整

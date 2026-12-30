@@ -22,6 +22,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import com.moyu.musiclocklyric.Keys
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -154,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.56"
+private const val VERSION = "v4.57"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -299,6 +300,7 @@ private enum class Detail(val title: String) {
     Island("原子岛样式"),
     Lyrics("原子岛歌词"),
     NotifyIsland("原子岛通知"),
+    MusicLock("音乐锁屏"),
     Licenses("开源声明"),
 }
 
@@ -309,6 +311,7 @@ private fun searchDetail(target: SearchTarget): Detail? = when (target) {
     SearchTarget.Island -> Detail.Island
     SearchTarget.Lyrics -> Detail.Lyrics
     SearchTarget.Notify -> Detail.NotifyIsland
+    SearchTarget.MusicLock -> Detail.MusicLock
     SearchTarget.Licenses -> Detail.Licenses
     SearchTarget.Tools, SearchTarget.About -> null
 }
@@ -1279,7 +1282,7 @@ private data class FeatureEntry(
     val detail: Detail,
 )
 
-/** 主页总览与功能页共用同一份入口与说明，避免两处描述不一致。 */
+/** 功能页入口与说明；主页功能状态仍用固定四行。 */
 @Composable
 private fun featureEntries(): List<FeatureEntry> = listOf(
     FeatureEntry(
@@ -1305,6 +1308,12 @@ private fun featureEntries(): List<FeatureEntry> = listOf(
         "消息、取件码、通话与充电上岛",
         CouiIcons.Filled.Bell,
         Detail.NotifyIsland,
+    ),
+    FeatureEntry(
+        "音乐锁屏",
+        "锁屏大封面全屏模糊 + 逐字歌词",
+        ImageVector.vectorResource(R.drawable.ic_set_20_lock),
+        Detail.MusicLock,
     ),
 )
 
@@ -2072,6 +2081,174 @@ private fun SevenSwatch(
 }
 
 
+// ---------- 音乐锁屏（MusicLockLyric，OS7 适配） ----------
+
+private fun mllGet(group: String): Map<String, Any> {
+    return try {
+        val m = Remote.allTyped(group)
+        if (m == null) emptyMap() else m
+    } catch (t: Throwable) {
+        emptyMap()
+    }
+}
+
+private fun mllPut(key: String, value: Any) {
+    try {
+        val m = HashMap<String, Any>()
+        m[key] = if (value is Boolean) com.moyu.musiclocklyric.Keys.str(value) else value.toString()
+        Remote.putAllTyped(com.moyu.musiclocklyric.Keys.GROUP, m)
+    } catch (t: Throwable) {
+    }
+}
+
+@Composable
+private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
+    val prefs = remember(ready) { mllGet(Keys.GROUP) }
+    var enabled by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ENABLED], Keys.D_ENABLED)) }
+    var blurBg by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_BLUR_BG], Keys.D_BLUR_BG)) }
+    var bgStrength by remember(ready) {
+        mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_BG_STRENGTH], Keys.D_BG_STRENGTH, 0, 100).toFloat())
+    }
+    var bgDim by remember(ready) {
+        mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_BG_DIM], Keys.D_BG_DIM, 0, 80).toFloat())
+    }
+    var showLyric by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_SHOW_LYRIC], Keys.D_SHOW_LYRIC)) }
+    var wordByWord by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_WORD_BY_WORD], Keys.D_WORD_BY_WORD)) }
+    var bounce by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_BOUNCE], Keys.D_BOUNCE)) }
+    var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
+    var topPct by remember(ready) {
+        mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_TOP_PCT], Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX).toFloat())
+    }
+    var sizeSp by remember(ready) {
+        mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_SIZE_SP], Keys.D_SIZE_SP, Keys.SIZE_MIN, Keys.SIZE_MAX).toFloat())
+    }
+
+    Group(colors = colors) {
+        SwitchRow(
+            "音乐锁屏歌词",
+            "在原子随身听锁屏大封面点开后，全屏显示专辑模糊背景与 Apple Music 风格逐字歌词",
+            enabled,
+            ready,
+        ) { v ->
+            mllPut(Keys.K_ENABLED, v)
+            enabled = v
+        }
+    }
+
+    Group(title = "背景与效果", colors = colors) {
+        SwitchRow(
+            "全屏专辑封面模糊",
+            "整屏铺专辑封面模糊；关闭后保留原生封面，只叠加歌词",
+            blurBg,
+            ready && enabled,
+        ) { v ->
+            mllPut(Keys.K_BLUR_BG, v)
+            blurBg = v
+        }
+        Divider()
+        SliderBlock(
+            title = "模糊强度",
+            summary = "0–100%；越大专辑封面轮廓越柔和",
+            valueText = "${bgStrength.roundToInt()}%",
+            pos = bgStrength,
+            range = 0f..100f,
+            steps = 99,
+            enabled = ready && enabled && blurBg,
+            onChange = { bgStrength = it },
+            onFinish = { mllPut(Keys.K_BG_STRENGTH, bgStrength.roundToInt()) },
+            onReset = { bgStrength = Keys.D_BG_STRENGTH.toFloat(); mllPut(Keys.K_BG_STRENGTH, Keys.D_BG_STRENGTH) },
+        )
+        Divider()
+        SliderBlock(
+            title = "背景压暗",
+            summary = "让歌词区域更暗一点，白字更清晰",
+            valueText = "${bgDim.roundToInt()}%",
+            pos = bgDim,
+            range = 0f..80f,
+            steps = 79,
+            enabled = ready && enabled && blurBg,
+            onChange = { bgDim = it },
+            onFinish = { mllPut(Keys.K_BG_DIM, bgDim.roundToInt()) },
+            onReset = { bgDim = Keys.D_BG_DIM.toFloat(); mllPut(Keys.K_BG_DIM, Keys.D_BG_DIM) },
+        )
+    }
+
+    Group(title = "歌词", colors = colors) {
+        SwitchRow(
+            "显示歌词",
+            "关闭后全屏音乐锁屏只保留模糊背景",
+            showLyric,
+            ready && enabled,
+        ) { v ->
+            mllPut(Keys.K_SHOW_LYRIC, v)
+            showLyric = v
+        }
+        Divider()
+        SwitchRow(
+            "逐字歌词",
+            "当前行按字 / 词时间戳逐字淡入纯白；关闭后整行一起淡白",
+            wordByWord,
+            ready && enabled && showLyric,
+        ) { v ->
+            mllPut(Keys.K_WORD_BY_WORD, v)
+            wordByWord = v
+        }
+        Divider()
+        SwitchRow(
+            "弹跳动画",
+            "换行时整列歌词带约 6% 过冲弹簧上滑；关闭后平滑滚动",
+            bounce,
+            ready && enabled && showLyric,
+        ) { v ->
+            mllPut(Keys.K_BOUNCE, v)
+            bounce = v
+        }
+        Divider()
+        SliderBlock(
+            title = "当前行位置",
+            summary = "当前行顶部距屏幕顶部的位置；默认 20% 在大时钟下方",
+            valueText = "${topPct.roundToInt()}%",
+            pos = topPct,
+            range = Keys.TOP_MIN.toFloat()..Keys.TOP_MAX.toFloat(),
+            steps = (Keys.TOP_MAX - Keys.TOP_MIN) - 1,
+            enabled = ready && enabled && showLyric,
+            onChange = { topPct = it },
+            onFinish = { mllPut(Keys.K_TOP_PCT, topPct.roundToInt()) },
+            onReset = { topPct = Keys.D_TOP_PCT.toFloat(); mllPut(Keys.K_TOP_PCT, Keys.D_TOP_PCT) },
+        )
+        Divider()
+        SliderBlock(
+            title = "歌词字号",
+            summary = "所有歌词行统一字号与行高，不因当前行变化而重排",
+            valueText = "${sizeSp.roundToInt()} sp",
+            pos = sizeSp,
+            range = Keys.SIZE_MIN.toFloat()..Keys.SIZE_MAX.toFloat(),
+            steps = (Keys.SIZE_MAX - Keys.SIZE_MIN) - 1,
+            enabled = ready && enabled && showLyric,
+            onChange = { sizeSp = it },
+            onFinish = { mllPut(Keys.K_SIZE_SP, sizeSp.roundToInt()) },
+            onReset = { sizeSp = Keys.D_SIZE_SP.toFloat(); mllPut(Keys.K_SIZE_SP, Keys.D_SIZE_SP) },
+        )
+    }
+
+    Group(title = "歌词来源", colors = colors) {
+        SwitchRow(
+            "联网获取逐字歌词",
+            "内置歌词为空时从 AMLL / LRCLIB / 网易云匹配（需要网络）；关闭只用播放器自带歌词",
+            online,
+            ready && enabled,
+        ) { v ->
+            mllPut(Keys.K_ONLINE, v)
+            online = v
+        }
+    }
+
+    Footer(
+        text = "在锁屏点击原子随身听大封面进入全屏音乐锁屏；修改后约 1 秒生效。全屏 AOD 下歌词按 4fps 刷新。",
+        color = colors.summary,
+    )
+}
+
 // ---------- 二级页外壳（照官方 DemoSettingsPage） ----------
 
 @Composable
@@ -2167,6 +2344,7 @@ private fun DetailPage(
                     Detail.Island -> IslandDetail(colors, ready)
                     Detail.Lyrics -> LyricsDetail(colors, ready)
                     Detail.NotifyIsland -> NotifyDetail(colors, ready, onOpenApps)
+                    Detail.MusicLock -> MusicLockDetail(colors, ready)
                     Detail.Licenses -> LicensesPage(colors)
                 }
             }
@@ -3461,6 +3639,8 @@ private fun LicensesPage(colors: CouiPageColors) {
         InfoRow("FucSuperX（原子岛玻璃方案）", "LuZe0y")
         Divider()
         InfoRow("OpenCC（繁简/异体映射）", "BYVoid")
+        Divider()
+        InfoRow("音乐锁屏歌词（MusicLockLyric 1.0.5）", "陌语Moi")
     }
 
     Footer(

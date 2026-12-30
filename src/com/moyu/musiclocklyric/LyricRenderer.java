@@ -1,0 +1,524 @@
+package com.moyu.musiclocklyric;
+
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.os.SystemClock;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Apple Music 全屏歌词渲染器（v1.0.5 重写）：
+ * - 整首歌词统一字号/字重/左对齐布局并缓存，激活行不重排、不变大
+ * - 当前行固定在歌词区域顶部槽位，整列歌词用欠阻尼弹簧上滑（可关闭过冲），旧当前行随位移模糊淡出
+ * - 当前行清晰：未唱字为灰字，逐字/逐词在自身时间戳快速淡入纯白；不再使用 clip 裁切扫光，也不做字级缩放弹跳
+ * - 后续行随距当前行距离逐级模糊变暗，从顶部往下铺满整个视口
+ */
+public final class LyricRenderer {
+    public static final class Style {
+        public boolean wordByWord = true;
+        public boolean bounce = true;
+        public int topPct = Keys.D_TOP_PCT;
+        public float sizeSp = Keys.D_SIZE_SP;
+    }
+
+    private static final Typeface TF_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
+
+    /** 行高 / 字号：参考 Apple Music 录屏约 1.3 倍字高，留出呼吸感并显示更多行。 */
+    private static final float ROW_HEIGHT_FACTOR = 1.34f;
+    /** 左侧留白，参考录屏约 9% 屏宽。 */
+    private static final float LEFT_MARGIN_DP = 34f;
+    /** 歌词视口底部：为 OriginOS 锁屏底部音乐卡片留出空间。 */
+    private static final float BOTTOM_PCT = 0.64f;
+    /** 当前行槽位上方允许旧当前行淡出的高度（行高倍数）。 */
+    private static final float TOP_CLIP_ABOVE_ROWS = 0.88f;
+
+    private static final int GRAY_ALPHA = 168;
+    /** 每个字/词从灰变白的淡入时长。 */
+    private static final long TOKEN_FADE_MS = 150L;
+    /** 关闭逐字时整行一起变白的淡入时长。 */
+    private static final long LINE_FADE_MS = 220L;
+
+    /** 后续第 1..10 行的透明度与模糊（dp），距离越远越暗越糊。 */
+    private static final float[] NEXT_ALPHA = {0.62f, 0.49f, 0.39f, 0.30f, 0.23f, 0.17f, 0.125f, 0.09f, 0.06f, 0.04f};
+    private static final float[] NEXT_BLUR_DP = {0.45f, 1.15f, 1.95f, 2.8f, 3.6f, 4.3f, 4.9f, 5.4f, 5.8f, 6.2f};
+
+    /** 换行弹簧：欠阻尼，尾部约 8% 过冲后缓慢回落。 */
+    private static final float SPRING_OMEGA_BOUNCE = 9.5f;
+    private static final float SPRING_ZETA_BOUNCE = 0.66f;
+    /** 关闭弹跳动画：接近临界阻尼，快速平滑无过冲。 */
+    private static final float SPRING_OMEGA_SMOOTH = 12.0f;
+    private static final float SPRING_ZETA_SMOOTH = 0.95f;
+
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.DITHER_FLAG);
+
+    // ---------------------------------------------------------------- 排版缓存
+    private LyricDoc layoutDoc;
+    private float layoutSizePx;
+    private float layoutMaxW;
+    private DocLayout layout;
+
+    // ---------------------------------------------------------------- 滚动/动画状态
+    private int focus = -1;
+    private float scrollPx;
+    private float scrollVel;
+    private float springTarget;
+    private boolean animating;
+    private float springOmega = SPRING_OMEGA_BOUNCE;
+    private float springZeta = SPRING_ZETA_BOUNCE;
+    private long lastFrameMs;
+    private long lastPosMs = -1L;
+
+    private float curDensity = 1f;
+
+    /** 换歌、关闭歌词、歌词源切换时调用，重置排版与滚动状态。 */
+    public void reset() {
+        layoutDoc = null;
+        layout = null;
+        focus = -1;
+        scrollPx = 0f;
+        scrollVel = 0f;
+        springTarget = 0f;
+        animating = false;
+        lastFrameMs = 0L;
+        lastPosMs = -1L;
+    }
+
+    /** 换行弹簧是否正在运动（暂停时覆盖层可据此继续请求帧）。 */
+    public boolean isAnimating() {
+        return animating;
+    }
+
+    public void draw(Canvas canvas, LyricDoc doc, long posMs, Style style, int w, int h, float density, float scaledDensity) {
+        if (canvas == null || doc == null || doc.lines.isEmpty() || w <= 0 || h <= 0) return;
+        curDensity = Math.max(0.5f, density);
+        long now = SystemClock.uptimeMillis();
+        float dt = lastFrameMs <= 0L ? 0f : Math.min(0.25f, (now - lastFrameMs) / 1000f);
+        lastFrameMs = now;
+
+        float baseSize = Math.max(10f, style.sizeSp) * scaledDensity;
+        float maxW = Math.max(80f * density, w - 2f * LEFT_MARGIN_DP * density);
+        boolean rebuild = layout == null || layoutDoc != doc
+                || Math.abs(layoutSizePx - baseSize) > 0.01f || Math.abs(layoutMaxW - maxW) > 0.5f;
+        if (rebuild) {
+            layout = buildLayout(doc, baseSize, maxW);
+            layoutDoc = doc;
+            layoutSizePx = baseSize;
+            layoutMaxW = maxW;
+            focus = -1;
+            animating = false;
+            scrollVel = 0f;
+            lastPosMs = -1L;
+        }
+
+        int activeIdx = doc.activeIndex(posMs);
+        int newFocus;
+        if (activeIdx >= 0) {
+            newFocus = activeIdx;
+        } else {
+            int next = doc.nextIndex(posMs);
+            newFocus = next >= 0 ? next : doc.lines.size() - 1;
+        }
+        if (newFocus < 0) return;
+
+        boolean jumped = lastPosMs >= 0L && (posMs < lastPosMs - 1200L || posMs > lastPosMs + 5000L);
+        lastPosMs = posMs;
+
+        if (newFocus != focus) {
+            float target = layout.tops[newFocus];
+            int oldFocus = focus;
+            focus = newFocus;
+            boolean first = oldFocus < 0;
+            boolean backward = oldFocus >= 0 && newFocus < oldFocus;
+            float dist = target - scrollPx;
+            if (first || backward || (jumped && Math.abs(dist) > layout.rowH * 2.6f)) {
+                // 首帧、回退/拖动进度：直接对齐，避免整列飞过几十行
+                scrollPx = target;
+                scrollVel = 0f;
+                springTarget = target;
+                animating = false;
+            } else {
+                springTarget = target;
+                scrollVel = 0f;
+                if (Math.abs(springTarget - scrollPx) < 0.5f) {
+                    scrollPx = springTarget;
+                    animating = false;
+                } else {
+                    if (style.bounce) {
+                        springOmega = SPRING_OMEGA_BOUNCE;
+                        springZeta = SPRING_ZETA_BOUNCE;
+                    } else {
+                        springOmega = SPRING_OMEGA_SMOOTH;
+                        springZeta = SPRING_ZETA_SMOOTH;
+                    }
+                    animating = true;
+                }
+            }
+        }
+
+        if (animating && dt > 0f) {
+            // 解析解阻尼弹簧，任意帧间隔（包括 AOD 4fps）都稳定
+            double omega = springOmega;
+            double zeta = springZeta;
+            double x0 = scrollPx - springTarget;
+            double v0 = scrollVel;
+            double wd = omega * Math.sqrt(Math.max(1e-4, 1.0 - zeta * zeta));
+            double e = Math.exp(-zeta * omega * dt);
+            double cos = Math.cos(wd * dt);
+            double sin = Math.sin(wd * dt);
+            double a = x0;
+            double b = (v0 + zeta * omega * x0) / wd;
+            double x1 = e * (a * cos + b * sin);
+            double v1 = e * ((-zeta * omega * a + wd * b) * cos + (-zeta * omega * b - wd * a) * sin);
+            scrollPx = springTarget + (float) x1;
+            scrollVel = (float) v1;
+            if (Math.abs(x1) < 0.35 && Math.abs(v1) < 3.0) {
+                scrollPx = springTarget;
+                scrollVel = 0f;
+                animating = false;
+            }
+        }
+
+        // ------------------------------------------------------------ 视口与锚点
+        int topPct = Math.max(Keys.TOP_MIN, Math.min(Keys.TOP_MAX, style.topPct));
+        float anchorY = h * topPct / 100f;
+        float bottomY = h * BOTTOM_PCT;
+        if (bottomY < anchorY + layout.rowH * 1.2f) bottomY = h * 0.9f;
+        float left = LEFT_MARGIN_DP * density;
+        float clipTop = Math.max(0f, anchorY - layout.rowH * TOP_CLIP_ABOVE_ROWS);
+        float rowH = layout.rowH;
+
+        canvas.save();
+        canvas.clipRect(0f, clipTop, w, bottomY);
+
+        int n = doc.lines.size();
+        int start = Math.max(0, focus - 1);
+        for (int i = start; i < n; i++) {
+            LineLayout ll = layout.lines.get(i);
+            float lineTop = anchorY + (layout.tops[i] - scrollPx);
+            if (lineTop > bottomY) break;
+            if (lineTop + ll.height < clipTop - rowH * 0.1f) continue;
+            if (i == focus) {
+                drawFocusLine(canvas, ll, lineTop, anchorY, left, posMs, style, rowH);
+            } else if (i < focus) {
+                drawPastLine(canvas, ll, lineTop, anchorY, left, rowH);
+            } else {
+                drawUpcomingLine(canvas, ll, lineTop, left, bottomY, i - focus, rowH);
+            }
+        }
+        canvas.restore();
+    }
+
+    // ------------------------------------------------------------------ 当前行（顶部槽位）
+
+    private void drawFocusLine(Canvas canvas, LineLayout ll, float lineTop, float anchorY,
+                               float left, long posMs, Style style, float rowH) {
+        LyricDoc.Line line = ll.line;
+        float settle = clamp01((lineTop - anchorY) / (rowH * 1.5f));
+        float extraBlur = 1.3f * settle;
+        float alphaFactor = 1f - 0.10f * settle;
+
+        boolean wbw = style.wordByWord;
+        float lineReveal = 0f;
+        if (!wbw) {
+            float t = clamp01((posMs - line.startMs) / (float) LINE_FADE_MS);
+            lineReveal = smooth(t);
+        }
+        int baseAlpha = Math.round(GRAY_ALPHA * alphaFactor);
+        float baselineOffset = layout.baselineOffset;
+
+        for (RowLayout row : ll.rows) {
+            if (row.text == null || row.text.isEmpty()) continue;
+            float baseline = lineTop + row.top + baselineOffset;
+            // 当前行未唱部分：清晰灰字（不模糊，只有移动入位时带一点动态柔化）
+            drawText(canvas, row.text, left, baseline, layout.textSizePx,
+                    Color.argb(baseAlpha, 255, 255, 255), extraBlur, true);
+            if (wbw) {
+                for (Pos p : row.pos) {
+                    LyricDoc.Token tk = p.token;
+                    if (tk == null || tk.text == null || tk.text.isEmpty()) continue;
+                    float pr = smooth(clamp01((posMs - tk.startMs) / (float) TOKEN_FADE_MS));
+                    if (pr <= 0.001f) continue;
+                    int a = Math.round(255f * pr * alphaFactor);
+                    drawText(canvas, tk.text, left + p.x, baseline, layout.textSizePx,
+                            Color.argb(a, 255, 255, 255), extraBlur, false);
+                }
+            } else if (lineReveal > 0.001f) {
+                int a = Math.round(255f * lineReveal * alphaFactor);
+                drawText(canvas, row.text, left, baseline, layout.textSizePx,
+                        Color.argb(a, 255, 255, 255), extraBlur, false);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 旧当前行：上移时模糊淡出
+
+    private void drawPastLine(Canvas canvas, LineLayout ll, float lineTop, float anchorY, float left, float rowH) {
+        float dy = anchorY - lineTop;
+        if (dy < 0f) dy = 0f;
+        float t = clamp01(dy / (rowH * 0.92f));
+        if (t >= 0.995f) return;
+        float fade = (float) Math.pow(1f - t, 1.35f);
+        float blurDp = 1.2f + 4.2f * t;
+        int alpha = Math.round(255f * fade);
+        if (alpha <= 2) return;
+        float baselineOffset = layout.baselineOffset;
+        for (RowLayout row : ll.rows) {
+            if (row.text == null || row.text.isEmpty()) continue;
+            float baseline = lineTop + row.top + baselineOffset;
+            drawText(canvas, row.text, left, baseline, layout.textSizePx,
+                    Color.argb(alpha, 255, 255, 255), blurDp, true);
+        }
+    }
+
+    // ------------------------------------------------------------------ 后续行：按距离逐级模糊变暗
+
+    private void drawUpcomingLine(Canvas canvas, LineLayout ll, float lineTop, float left, float bottomY,
+                                  int dist, float rowH) {
+        if (dist < 1) return;
+        int idx = Math.min(dist - 1, NEXT_ALPHA.length - 1);
+        float alpha = NEXT_ALPHA[idx];
+        float blurDp = NEXT_BLUR_DP[idx];
+        if (dist > NEXT_ALPHA.length) {
+            alpha *= (float) Math.pow(0.72f, dist - NEXT_ALPHA.length);
+            blurDp += (dist - NEXT_ALPHA.length) * 0.3f;
+        }
+        float bottomFade = clamp01((bottomY - lineTop) / (rowH * 0.85f));
+        if (bottomFade <= 0.01f) return;
+        alpha *= bottomFade;
+        int a = Math.round(255f * alpha);
+        if (a <= 2) return;
+        float baselineOffset = layout.baselineOffset;
+        for (RowLayout row : ll.rows) {
+            if (row.text == null || row.text.isEmpty()) continue;
+            float baseline = lineTop + row.top + baselineOffset;
+            drawText(canvas, row.text, left, baseline, layout.textSizePx,
+                    Color.argb(a, 255, 255, 255), blurDp, true);
+        }
+    }
+
+    // ------------------------------------------------------------------ 文字绘制
+
+    /**
+     * blurDp <= 0.12 时画清晰文字；否则用「低透明主体 + 同色阴影光晕」近似模糊。
+     * 参考 Apple Music：当前行清晰、后续行逐级模糊；用整行一次绘制避免逐字光晕拼接割裂。
+     */
+    private void drawText(Canvas canvas, String text, float x, float baseline, float textSize,
+                          int color, float blurDp, boolean allowShadow) {
+        int a = Color.alpha(color);
+        if (a <= 2 || text == null || text.isEmpty()) return;
+        float dp = curDensity;
+        paint.setTypeface(TF_BOLD);
+        paint.setTextSize(textSize);
+        paint.setTextAlign(Paint.Align.LEFT);
+        paint.setShader(null);
+
+        if (blurDp <= 0.12f) {
+            paint.clearShadowLayer();
+            paint.setColor(color);
+            if (allowShadow) {
+                int sa = Math.round(a * 0.28f);
+                paint.setShadowLayer(3.0f * dp, 0f, 1.0f * dp, Color.argb(sa, 0, 0, 0));
+            }
+            canvas.drawText(text, x, baseline, paint);
+            paint.clearShadowLayer();
+            return;
+        }
+
+        float radius = Math.max(1.1f * dp, blurDp * dp);
+        float bodyFactor = 0.56f + 0.28f * (1f - clamp01(blurDp / 5.5f));
+        int bodyA = Math.round(a * bodyFactor);
+        paint.clearShadowLayer();
+        paint.setColor(Color.argb(bodyA, 255, 255, 255));
+        paint.setShadowLayer(radius, 0f, 0f, Color.argb(a, 255, 255, 255));
+        canvas.drawText(text, x, baseline, paint);
+        paint.clearShadowLayer();
+    }
+
+    public void drawHint(Canvas canvas, String text, Style style, int w, int h, float density, float scaledDensity) {
+        if (canvas == null || text == null) return;
+        int topPct = Math.max(Keys.TOP_MIN, Math.min(Keys.TOP_MAX, style == null ? Keys.D_TOP_PCT : style.topPct));
+        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        paint.setTextSize(15f * scaledDensity);
+        paint.setTextAlign(Paint.Align.LEFT);
+        paint.setShader(null);
+        paint.clearShadowLayer();
+        paint.setColor(Color.argb(132, 255, 255, 255));
+        canvas.drawText(text, LEFT_MARGIN_DP * density, h * topPct / 100f + 28f * density, paint);
+    }
+
+    // ------------------------------------------------------------------ 排版
+
+    private DocLayout buildLayout(LyricDoc doc, float sizePx, float maxW) {
+        paint.setTypeface(TF_BOLD);
+        paint.setTextSize(sizePx);
+        paint.setShader(null);
+        paint.clearShadowLayer();
+        Paint.FontMetrics fm = paint.getFontMetrics();
+        float rowH = sizePx * ROW_HEIGHT_FACTOR;
+        // 字形在行高内垂直居中（多行紧凑、行距统一）
+        float baselineOffset = (rowH - (fm.descent - fm.ascent)) * 0.5f - fm.ascent;
+        float spaceW = paint.measureText(" ");
+        int n = doc.lines.size();
+        DocLayout out = new DocLayout(n, rowH, baselineOffset, sizePx);
+        float y = 0f;
+        for (int i = 0; i < n; i++) {
+            LyricDoc.Line line = doc.lines.get(i);
+            LineLayout ll = new LineLayout();
+            ll.line = line;
+            List<LyricDoc.Token> toks = line.tokens;
+            if (toks == null || toks.isEmpty()) {
+                ArrayList<LyricDoc.Token> synthetic = new ArrayList<>(1);
+                synthetic.add(new LyricDoc.Token(line.startMs, line.endMs, line.text == null ? "" : line.text));
+                toks = synthetic;
+            }
+            // 先按空白切成短语段：能在空格处换行就优先在空格处换行（Apple Music 按句/短语折行）
+            ArrayList<ArrayList<LyricDoc.Token>> segs = new ArrayList<>();
+            ArrayList<LyricDoc.Token> curSeg = new ArrayList<>();
+            for (int k = 0; k < toks.size(); k++) {
+                LyricDoc.Token tk = toks.get(k);
+                String tx = tk == null || tk.text == null ? "" : tk.text;
+                if (tx.isEmpty()) continue;
+                if (tx.trim().isEmpty()) {
+                    if (!curSeg.isEmpty()) {
+                        segs.add(curSeg);
+                        curSeg = new ArrayList<>();
+                    }
+                } else {
+                    curSeg.add(tk);
+                }
+            }
+            if (!curSeg.isEmpty()) segs.add(curSeg);
+            ArrayList<RowLayout> rows = new ArrayList<>();
+            rows.add(new RowLayout());
+            if (segs.size() <= 1) {
+                if (segs.size() == 1) appendGreedy(rows, segs.get(0), maxW, rowH);
+            } else {
+                for (int si = 0; si < segs.size(); si++) {
+                    ArrayList<LyricDoc.Token> seg = segs.get(si);
+                    float segW = 0f;
+                    for (int t = 0; t < seg.size(); t++) {
+                        String tx = seg.get(t).text == null ? "" : seg.get(t).text;
+                        segW += paint.measureText(tx);
+                    }
+                    RowLayout row = rows.get(rows.size() - 1);
+                    boolean fitsWhole = segW <= maxW;
+                    if (fitsWhole) {
+                        boolean needSpace = !row.pos.isEmpty();
+                        if (needSpace && row.width + spaceW + segW > maxW) {
+                            row = newRow(rows, rowH);
+                            needSpace = false;
+                        }
+                        if (needSpace) {
+                            row.sb.append(' ');
+                            row.width += spaceW;
+                        }
+                        for (int t = 0; t < seg.size(); t++) {
+                            LyricDoc.Token tk = seg.get(t);
+                            String tx = tk.text == null ? "" : tk.text;
+                            if (tx.isEmpty()) continue;
+                            float tw = paint.measureText(tx);
+                            Pos p = new Pos();
+                            p.token = tk;
+                            p.x = row.width;
+                            p.width = tw;
+                            row.pos.add(p);
+                            row.width += tw;
+                            row.sb.append(tx);
+                        }
+                    } else {
+                        if (!row.pos.isEmpty()) row = newRow(rows, rowH);
+                        appendGreedy(rows, seg, maxW, rowH);
+                    }
+                }
+            }
+            for (int r = 0; r < rows.size(); r++) {
+                RowLayout row = rows.get(r);
+                if (row.pos.isEmpty() && row.sb.length() == 0) continue;
+                row.top = ll.rows.size() * rowH;
+                row.text = row.sb.toString();
+                ll.rows.add(row);
+            }
+            ll.height = Math.max(1, ll.rows.size()) * rowH;
+            out.lines.add(ll);
+            out.tops[i] = y;
+            y += ll.height;
+        }
+        return out;
+    }
+
+    private void appendGreedy(ArrayList<RowLayout> rows, List<LyricDoc.Token> toks, float maxW, float rowH) {
+        for (int t = 0; t < toks.size(); t++) {
+            LyricDoc.Token tk = toks.get(t);
+            String tx = tk.text == null ? "" : tk.text;
+            if (tx.isEmpty()) continue;
+            float tw = paint.measureText(tx);
+            RowLayout row = rows.get(rows.size() - 1);
+            if (!row.pos.isEmpty() && row.width + tw > maxW) {
+                row = newRow(rows, rowH);
+            }
+            Pos p = new Pos();
+            p.token = tk;
+            p.x = row.width;
+            p.width = tw;
+            row.pos.add(p);
+            row.width += tw;
+            row.sb.append(tx);
+        }
+    }
+
+    private static RowLayout newRow(ArrayList<RowLayout> rows, float rowH) {
+        RowLayout r = new RowLayout();
+        r.top = rows.size() * rowH;
+        rows.add(r);
+        return r;
+    }
+
+    // ------------------------------------------------------------------ 内部数据
+
+    private static final class DocLayout {
+        final ArrayList<LineLayout> lines = new ArrayList<>();
+        final float[] tops;
+        final float rowH;
+        final float baselineOffset;
+        final float textSizePx;
+
+        DocLayout(int n, float rowH, float baselineOffset, float textSizePx) {
+            this.tops = new float[n];
+            this.rowH = rowH;
+            this.baselineOffset = baselineOffset;
+            this.textSizePx = textSizePx;
+        }
+    }
+
+    private static final class LineLayout {
+        LyricDoc.Line line;
+        final ArrayList<RowLayout> rows = new ArrayList<>();
+        float height;
+    }
+
+    private static final class RowLayout {
+        float top;
+        float width;
+        String text = "";
+        final StringBuilder sb = new StringBuilder();
+        final ArrayList<Pos> pos = new ArrayList<>();
+    }
+
+    private static final class Pos {
+        LyricDoc.Token token;
+        float x;
+        float width;
+    }
+
+    private static float smooth(float t) {
+        t = clamp01(t);
+        return t * t * (3f - 2f * t);
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+}

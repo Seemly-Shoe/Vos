@@ -7,3 +7,6 @@
 -dontwarn io.github.libxposed.annotation.**
 # 入口类由 keep 保证不改名；万一以后允许混淆，让 java_init.list 跟着改写
 -adaptresourcefilecontents META-INF/xposed/java_init.list
+
+# 音乐锁屏歌词（MusicLockLyric 1.0.5，作者 陌语Moi）：第二 LSPosed 入口 + 反射调用，整体保留
+-keep class com.moyu.musiclocklyric.** { *; }

@@ -1,0 +1,63 @@
+package com.moyu.musiclocklyric;
+
+/** 设置项键名、默认值与范围（设置页与 SystemUI 进程共用）。 */
+public final class Keys {
+    public static final String GROUP = "music_lock_lyric";
+
+    public static final String K_ENABLED = "enabled";
+    public static final String K_BLUR_BG = "blur_bg";
+    public static final String K_BG_STRENGTH = "bg_strength";
+    public static final String K_BG_DIM = "bg_dim";
+    public static final String K_SHOW_LYRIC = "show_lyric";
+    public static final String K_WORD_BY_WORD = "word_by_word";
+    public static final String K_BOUNCE = "bounce";
+    public static final String K_ONLINE = "online";
+    public static final String K_TOP_PCT = "top_pct";
+    public static final String K_SIZE_SP = "size_sp";
+
+    public static final boolean D_ENABLED = true;
+    public static final boolean D_BLUR_BG = true;
+    public static final int D_BG_STRENGTH = 64;
+    public static final int D_BG_DIM = 32;
+    public static final boolean D_SHOW_LYRIC = true;
+    public static final boolean D_WORD_BY_WORD = true;
+    public static final boolean D_BOUNCE = true;
+    public static final boolean D_ONLINE = true;
+    public static final int D_TOP_PCT = 20;
+    public static final int D_SIZE_SP = 30;
+
+    public static final int TOP_MIN = 18;
+    public static final int TOP_MAX = 50;
+    public static final int SIZE_MIN = 18;
+    public static final int SIZE_MAX = 36;
+
+    private Keys() {}
+
+    public static boolean parseBool(Object v, boolean def) {
+        if (v == null) return def;
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return ((Number) v).intValue() != 0;
+        String s = v.toString().trim();
+        if (s.isEmpty()) return def;
+        return !(s.equals("0") || s.equalsIgnoreCase("false") || s.equalsIgnoreCase("off"));
+    }
+
+    public static int parseInt(Object v, int def, int min, int max) {
+        int out = def;
+        if (v instanceof Number) {
+            out = ((Number) v).intValue();
+        } else if (v != null) {
+            try {
+                out = (int) Math.round(Double.parseDouble(v.toString().trim()));
+            } catch (Throwable ignored) {
+            }
+        }
+        if (out < min) out = min;
+        if (out > max) out = max;
+        return out;
+    }
+
+    public static String str(boolean b) {
+        return b ? "1" : "0";
+    }
+}
