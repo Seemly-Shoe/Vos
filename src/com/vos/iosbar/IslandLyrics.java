@@ -612,6 +612,7 @@ final class IslandLyrics {
     }
 
     private static void hideCapsuleView() {
+        if (Conf.flag("island_native_lyric", false)) return;
         capsuleSig = "";
         android.widget.TextView[] all = {capsuleView, prevView};
         for (android.widget.TextView v : all) {
@@ -900,6 +901,11 @@ final class IslandLyrics {
 
         @Override
         protected void onDraw(android.graphics.Canvas c) {
+            if (Conf.flag("island_native_lyric", false)) {
+                // 原生原子岛歌词：不接管系统胶囊，恢复系统内容，交给 vivo 原生歌词显示
+                restoreSystemContent();
+                return;
+            }
             if (!live) return;
             android.graphics.RectF r = IslandGlass.capsuleRectOf(host);
             if (r == null || r.height() >= 140f) return;

@@ -552,7 +552,7 @@ public final class BarRenderer {
             drawStatusIcons(c, iconRight, rcy, u, fg, st, s.sysIconMask, s.avoid);
         } else if ((s.sysIconMask & 32) != 0 && st.vpn) {
             // v4.49：VPN 图标不再受「岛展开时隐藏状态图标」影响，始终显示（避免 VPN 开了却看不到）
-            statusIcon(c, StatusAssets.VPN, iconRight - 5.5f * u, 14.4f * u, 5.5f * u, rcy, fg, null);
+            statusIcon(c, StatusAssets.VPN, iconRight - 5.5f * u, 14.4f * u, 5.5f * u, rcy, fg, s.avoid);
         }
         }
     }
