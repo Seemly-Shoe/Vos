@@ -2,7 +2,7 @@
 
 > 仿 iOS 状态栏、原子岛玻璃、歌词与通知增强。适用于 vivo OriginOS 7（Android 17）+ LSPosed。
 >
-> 当前版本：**v4.67**（versionCode 469）
+> 当前版本：**v4.68**（versionCode 470）
 >
 > 构建：`/opt/gradle-9.9.3/bin/gradle assembleRelease`（Gradle 9.9.3 + AGP 内置 Kotlin + Jetpack Compose + COUI-Kit）
 
@@ -25,7 +25,7 @@
 
 - **样式**：玻璃材质、形状跟随与高级参数，可调色 / 透明度 / 圆角 / 描边等
 - **歌词**：左右显示、版式、滚动与切换动画
-- **通知**：消息、取件码、通话与充电上岛
+- **通知**：消息、取件码、通话、充电与下载上岛；下载岛支持圆环 / 百分比、宽度 38%–60%、双岛共用上限；通话岛微信来电保持与联系人头像
 
 ### 音乐锁屏（MusicLockLyric，OS7 适配）
 

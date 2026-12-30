@@ -17,6 +17,14 @@ import java.util.*;
 
 /** Native rendering shared where verified; OS5 wire/build/launch has its own contract. */
 final class NativeIsland {
+    // Native rank: a smaller priority number owns the main capsule, the larger number is
+    // squeezed into the round side ball. Transient islands (download / message) must own the
+    // main slot; persistent islands (call / pickup / charging) must yield and return after
+    // the transient island disappears. ChargingIsland uses priority 9 for the same reason.
+    private static final int PRIORITY_DOWNLOAD=1;
+    private static final int PRIORITY_MESSAGE=2;
+    private static final int PRIORITY_CALL=3;
+    private static final int PRIORITY_PICKUP=3;
     private final boolean originOs5;
     private final OriginProfile profile;
     private final NativeLandscape landscape;
@@ -51,7 +59,18 @@ final class NativeIsland {
     private boolean cardVisible;
     private final Map<Object,IslandSwipePolicy> swipeSessions=new WeakHashMap<>();
     private java.lang.ref.WeakReference<IslandIconView> capsuleIcon=new java.lang.ref.WeakReference<>(null);
+    private java.lang.ref.WeakReference<MessageViews.ProgressRingView> progressRing=new java.lang.ref.WeakReference<>(null);
+    private java.lang.ref.WeakReference<TextView> progressPercent=new java.lang.ref.WeakReference<>(null);
     private final java.util.Map<Boolean,java.lang.ref.WeakReference<ViewGroup>> lastCapsule=new java.util.HashMap<>();
+    private java.lang.ref.WeakReference<Object> lastAnimator=new java.lang.ref.WeakReference<>(null);
+    private Method updateCapsuleBoundsMethod;
+    // In the dual-island state the configured maximum length covers the whole cluster
+    // (main capsule + gap + side ball), not the main capsule alone. These per-half row caps
+    // are derived from the native bounds once the side island appears, then fed back into
+    // the content rows so the capsule itself shrinks instead of only clipping the drawing.
+    private volatile int dualLeftRowCap=-1,dualRightRowCap=-1;
+    private long lastRemovedAt;
+    long quietSinceRemove(){return SystemClock.uptimeMillis()-lastRemovedAt;}
     void dumpIconDiagnostics(){
         IslandIconView icon=capsuleIcon.get();
         String detail=icon==null?IslandIcons.diagnostics()+"; capsule icon not attached":icon.diagnostics();
@@ -138,7 +157,7 @@ final class NativeIsland {
         try{stroke=animatorType.getDeclaredField("mStrokePathMain");stroke.setAccessible(true);}catch(NoSuchFieldException ignored){} // optional on older profiles
         strokePathMain=stroke;
         type("view.CapsuleContentView").getMethod("setVisibleAmount",float.class);
-        animatorType.getMethod("updateCapsuleBounds");animatorType.getMethod("isAnimationRunning");
+        updateCapsuleBoundsMethod=animatorType.getMethod("updateCapsuleBounds");animatorType.getMethod("isAnimationRunning");
         sideIsland=type("data.AtomIslandDisplayController").getMethod("getSideIsland");
         type("data.AtomIslandDisplayController").getMethod("updateRealToShow",ArrayList.class);
         type("state.IslandAmbientState").getMethod("disableNextAnimation");
@@ -209,6 +228,7 @@ final class NativeIsland {
             return result;
         });
         host.module.hook(type("animation.ContainerAnimatorCommon").getMethod("updateCapsuleBounds")).intercept(chain->{
+            try{lastAnimator=new java.lang.ref.WeakReference<>(chain.getThisObject());}catch(Throwable ignored){}
             HandoffCleanup transaction=retiring();
             if(transaction!=null&&transaction.animator==chain.getThisObject()&&transaction.gate.suppressTransitions()){
                 chain.getThisObject().getClass().getMethod("requestDisableAnimForNextFrame").invoke(chain.getThisObject());
@@ -316,6 +336,7 @@ final class NativeIsland {
             host.module.hook(boundsMethod).intercept(chain->{
                 Object result=chain.proceed();
                 try{
+                    lastAnimator=new java.lang.ref.WeakReference<>(chain.getThisObject());
                     int state=((Number)chain.getArg(2)).intValue();
                     Object animator=chain.getThisObject();
                     View leftContent=(View)capLeft.get(animator);
@@ -330,24 +351,80 @@ final class NativeIsland {
                             +" side="+boundsLeft.getFloat(side)+"/"+boundsRight.getFloat(side);
                     if(!size.equals(boundsLog)){boundsLog=size;host.module.info("Bounds: "+size);}
                     boolean ours=carriesModuleContent(leftContent)||carriesModuleContent(rightContent);
-                    // Dual state: never move the main capsule's left edge or the side island.
-                    // The native layout already determines the official left position; the module
-                    // only caps how far the rightmost island may grow toward the status-bar icons.
-                    if(state==3&&leftWidth>0&&rightWidth>0&&ours){
-                        // The official widest collapsed pill is 60% of the screen (756/1260).
-                        // Keep the native left edge untouched and pull only the right edge in,
-                        // so the whole island ends at the same width as the reference screenshot.
-                        android.util.DisplayMetrics metrics=leftContent.getResources().getDisplayMetrics();
-                        int screen=Math.min(metrics.widthPixels,metrics.heightPixels);
-                        float total=Math.round(screen*756f/1260f);
-                        float left=boundsLeft.getFloat(main);
-                        float cap=total-left;
-                        float right=boundsRight.getFloat(main);
-                        if(right>cap){
-                            boundsRight.setFloat(main,cap);
-                            host.module.info("Bounds total cap "+total+" right "+right+" -> "+cap+" "+size);
+                    if(state!=3){
+                        if(dualLeftRowCap>=0||dualRightRowCap>=0){
+                            dualLeftRowCap=-1;dualRightRowCap=-1;
+                            leftContent.requestLayout();rightContent.requestLayout();
                         }
+                        return result;
                     }
+                    if(!ours||leftWidth<=0||rightWidth<=0)return result;
+                    // Dual state: the configured capsule length is the total width of the whole
+                    // arrangement, including the side circle and the gap before the main capsule.
+                    // Native bounds are half-extents from the screen centre:
+                    //   mainLeft + mainRight + padding + 2 * sideRadius = overall width.
+                    // If that exceeds the configured length, shrink the main capsule symmetrically
+                    // (fixed mode) or trim the wider side (adaptive) so the side ball moves inward
+                    // with the capsule instead of hanging outside the 60% budget over the clock.
+                    android.util.DisplayMetrics metrics=leftContent.getResources().getDisplayMetrics();
+                    int screen=Math.min(metrics.widthPixels,metrics.heightPixels);
+                    boolean fixed=host.prefs.getBoolean("wide",false);
+                    int fixedWidth=MessageViews.clampFixedWidth(host.prefs.getInt("wide_width",MessageViews.DEFAULT_FIXED_WIDTH));
+                    int baseline=fixed?fixedWidth:MessageViews.MAX_FIXED_WIDTH;
+                    float allowed=Math.round(screen*baseline/1260f);
+                    float sideLeft=boundsLeft.getFloat(side),sideRight=boundsRight.getFloat(side);
+                    float sideRadius=Math.max(Math.abs(sideLeft),Math.abs(sideRight));
+                    Object container=materialContainer.get(animator);
+                    int height=capsuleHeightPx(container);
+                    if(sideRadius<=0f)sideRadius=height/2f;
+                    float overhead=Math.max(0f,padding)+sideRadius*2f;
+                    float halfCut=cutout/2f;
+                    float mainLeft,mainRight;
+                    if(fixed){
+                        mainLeft=boundsLeft.getFloat(main);mainRight=boundsRight.getFloat(main);
+                    }else{
+                        // In adaptive mode the native dual layout reserves the widest template
+                        // halves, which stretches a short message to the full 60% budget whenever
+                        // another island shares the screen. Follow our measured content halves
+                        // before centering the combined cluster.
+                        mainLeft=halfCut+leftWidth;mainRight=halfCut+rightWidth;
+                        boundsLeft.setFloat(main,mainLeft);boundsRight.setFloat(main,mainRight);
+                    }
+                    float total=mainLeft+mainRight+overhead;
+                    float newLeft=mainLeft,newRight=mainRight;
+                    int newCapLeft=dualLeftRowCap,newCapRight=dualRightRowCap;
+                    if(total>allowed+1.5f){
+                        float leftRow=Math.max(0f,mainLeft-halfCut),rightRow=Math.max(0f,mainRight-halfCut);
+                        float desiredMain=allowed-overhead;
+                        if(Math.abs(leftRow-rightRow)<=1.5f){
+                            float target=Math.max(height,(desiredMain-cutout)/2f);
+                            leftRow=target;rightRow=target;
+                        }else{
+                            float excess=(leftRow+rightRow)-(desiredMain-cutout);
+                            if(excess>0f){
+                                float takeRight=Math.min(excess,Math.max(0f,rightRow-height));rightRow-=takeRight;excess-=takeRight;
+                                if(excess>0f){float takeLeft=Math.min(excess,Math.max(0f,leftRow-height));leftRow-=takeLeft;}
+                            }
+                        }
+                        newLeft=halfCut+leftRow;newRight=halfCut+rightRow;
+                        boundsLeft.setFloat(main,newLeft);boundsRight.setFloat(main,newRight);
+                        newCapLeft=Math.max(1,Math.round(leftRow));newCapRight=Math.max(1,Math.round(rightRow));
+                        boolean capsChanged=newCapLeft!=dualLeftRowCap||newCapRight!=dualRightRowCap;
+                        dualLeftRowCap=newCapLeft;dualRightRowCap=newCapRight;
+                        if(capsChanged){
+                            leftContent.requestLayout();rightContent.requestLayout();
+                        }
+                        host.module.info("Dual total cap allowed="+allowed+" total="+total+" overhead="+overhead
+                                +" rows="+newCapLeft+"/"+newCapRight+" main="+newLeft+"/"+newRight+" "+size);
+                    }
+                    // Treat the side circle and the main capsule as ONE centred island:
+                    // offset the main capsule so the outer bounds of (ball + gap + capsule)
+                    // are centred on the screen, then dock the side circle with the same offset.
+                    boolean ltr=leftContent.getLayoutDirection()==View.LAYOUT_DIRECTION_LTR;
+                    float mainOff=ltr?(newLeft+overhead-newRight)/2f:(newLeft-newRight-overhead)/2f;
+                    boundsXOff.setFloat(main,mainOff);
+                    float sideOff=ltr?mainOff-newLeft-padding-sideRadius:mainOff+newRight+padding+sideRadius;
+                    boundsXOff.setFloat(side,sideOff);
                 }catch(Throwable t){host.module.error("Bounds inspection",t);}
                 return result;
             });
@@ -414,9 +491,9 @@ final class NativeIsland {
         call(b,"buildLandingInfoPkn",String.class,"");
         call(b,"buildUserId",int.class,0);
         call(b,"buildAtomIslandsType",int.class,2);
-        call(b,"buildPriority",int.class,3);
-        // INCALL keeps the call in the same ranking group as messages, so a newer message takes
-        // the main slot and squeezes the call into the left circle, exactly like the OEM phone.
+        call(b,"buildPriority",int.class,PRIORITY_CALL);
+        // INCALL keeps the call in the same ranking group as messages, so a newer message/download
+        // takes the main slot and squeezes the call into the side circle, exactly like the OEM phone.
         call(b,"buildScene",String.class,"INCALL");
         call(b,"buildLeftTemplate",int.class,1);
         call(b,"buildRightTemplate",int.class,4);
@@ -447,6 +524,22 @@ final class NativeIsland {
         callSession=false;callTicking=false;callLabel=null;callPackage=null;callUntimed=false;
         callTextHeight=0;callTextWidth=-1;
         receiverClass.getMethod("deleteAtomIsland",String.class).invoke(receiver,Wire.PREFIX+CALL_KEY);
+        // A persistent pickup/dowload/message may have been sharing the island with the call;
+        // let the host restore whichever lower-priority island is now next in line.
+        host.onLowPriorityIslandRemoved(CALL_KEY);
+    }
+    boolean callIslandActive(){return callSession;}
+    /** Re-assert the active call so it returns from the side ball to the main capsule. */
+    void restoreCallIsland()throws Exception{if(callSession)notifyCallIsland();}
+    /** Key of the module bean currently occupying the main slot, or null for native islands. */
+    String mainIslandKey(){
+        try{
+            Object display=displayInstance.invoke(null);
+            Object main=read(display,"getMainIsland");
+            if(main==null)return null;
+            String id=String.valueOf(read(main,"getId"));
+            return id.startsWith(Wire.PREFIX)?id.substring(Wire.PREFIX.length()):null;
+        }catch(Throwable t){return null;}
     }
     private void startCallTicker(){
         if(callTicking)return;
@@ -524,7 +617,7 @@ final class NativeIsland {
      */
     private View callHalf(ViewGroup capsule,boolean left)throws Exception{
         Object container=parentContainer.get(capsule);
-        int height=nativeDimension(capsuleHeight,container);
+        int height=capsuleHeightPx(container);
         int cutout=nativeDimension(centerCutout,container);
         android.util.DisplayMetrics metrics=capsule.getResources().getDisplayMetrics();
         int screen=Math.min(metrics.widthPixels,metrics.heightPixels);
@@ -690,28 +783,66 @@ final class NativeIsland {
     private View half(ViewGroup capsule,Object bean,EntryStore.Entry<Intent> e,boolean left)throws Exception{
         Object container=parentContainer.get(capsule);
         boolean pickup=PickupCodes.isPickupKey(e.key);
+        boolean download=e.payload.getIntExtra("download",0)!=0;
+        int downloadProgress=download?e.payload.getIntExtra("progress",0):-1;
+        boolean downloadIndeterminate=download&&e.payload.getBooleanExtra("progress_indeterminate",false);
         String courier=pickup?e.payload.getStringExtra("pickup_courier"):null;
-        android.graphics.Bitmap portrait=pickup?null:(usesPortrait()?avatar(e):null);
+        android.graphics.Bitmap portrait=(pickup||download)?null:(usesPortrait()?avatar(e):null);
         if(customBackground){
             android.graphics.Bitmap tintSource=portrait!=null?portrait:avatar(e);
             capsuleColors.put(container,IslandTint.capsule(IslandTint.of(ctx,e.pkg,tintSource)));
         }
-        String leftText=pickup?sender(e):sender(e),right=pickup?e.payload.getStringExtra("pickup_code"):rightText(e);
-        MessageDisplay style=pickup?MessageDisplay.CONTENT:displayMode();
-        LinearLayout row=MessageViews.half(ctx,()->halfWidth(capsule,container,e,left),()->nativeDimension(capsuleHeight,container),left,e.pkg,leftText,right,portrait,style,
-                pickup?null:(host.prefs.getBoolean("show_count",true)?host.store.unread(e.pkg):null),
+        String downloadLabel=download?downloadLabel(e):sender(e);
+        String iconPkg=download?downloadIconPkg(e):e.pkg;
+        String leftText=download?downloadLabel:(pickup?sender(e):sender(e)),right=download?downloadText(e.payload):(pickup?e.payload.getStringExtra("pickup_code"):rightText(e));
+        MessageDisplay style=download||pickup?MessageDisplay.CONTENT:displayMode();
+        boolean downloadPercent="percent".equals(host.prefs.getString("download_style","ring"));
+        boolean downloadRing=!downloadPercent;
+        boolean fixed=host.prefs.getBoolean("wide",false);
+        android.util.DisplayMetrics metrics=capsule.getResources().getDisplayMetrics();
+        int screen=Math.min(metrics.widthPixels,metrics.heightPixels);
+        int height=capsuleHeightPx(container),cutout=nativeDimension(centerCutout,container);
+        int minHalf=fixed?-1:MessageViews.fixedIslandWidth(screen,cutout,height,MessageViews.MIN_FIXED_WIDTH);
+        int maxHalf=fixed?-1:MessageViews.fixedIslandWidth(screen,cutout,height,MessageViews.MAX_FIXED_WIDTH);
+        int dualCap=otherIslandActivity()?(left?dualLeftRowCap:dualRightRowCap):-1;
+        if(!fixed&&dualCap>0&&(maxHalf<=0||dualCap<maxHalf))maxHalf=dualCap;
+        LinearLayout row=MessageViews.half(ctx,()->halfWidth(capsule,container,e,left),()->capsuleHeightPx(container),left,iconPkg,leftText,right,portrait,style,
+                pickup||download?null:(host.prefs.getBoolean("show_count",true)?host.store.unread(e.pkg):null),
                 ()->!left&&otherIslandActivity()?officialHalfWidth(capsule,container):0,
-                pickup?IslandIcons.pickupDrawable(ctx,courier,e.pkg):null);
+                pickup?IslandIcons.pickupDrawable(ctx,courier,e.pkg):null,
+                fixed,downloadProgress,downloadIndeterminate,downloadRing,downloadPercent,
+                download?downloadForeground(capsule):Color.WHITE,minHalf,maxHalf);
         if(left)capsuleIcon=new java.lang.ref.WeakReference<>((IslandIconView)row.getChildAt(0));
+        if(download&&!left){
+            for(int i=0;i<row.getChildCount();i++){
+                View child=row.getChildAt(i);
+                if(child instanceof MessageViews.ProgressRingView){
+                    progressRing=new java.lang.ref.WeakReference<>((MessageViews.ProgressRingView)child);
+                }else if(child instanceof TextView&&!(child instanceof MessageViews.TextSlot)){
+                    progressPercent=new java.lang.ref.WeakReference<>((TextView)child);
+                }
+            }
+        }
         lastCapsule.put(left,new java.lang.ref.WeakReference<>(capsule));
         final boolean isLeft=left;
         capsule.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,orr,ob)->{
             ViewGroup parent=v.getParent() instanceof ViewGroup?(ViewGroup)v.getParent():null;
-            String size="capsule="+v.getWidth()+" parent="+(parent==null?-1:parent.getWidth())+" row="+row.getWidth();
+            String size="capsule="+v.getWidth()+"x"+v.getHeight()+" parent="+(parent==null?-1:parent.getWidth())+"x"+(parent==null?-1:parent.getHeight())+" row="+row.getWidth()+"x"+row.getHeight();
             String key=isLeft?"L":"R";
             if(!size.equals(LAST_PILL_SIZE.get(key))){LAST_PILL_SIZE.put(key,size);
                 host.module.info("Pill width "+(isLeft?"left":"right")+": "+size);}
         });
+        if(download){
+            row.setOnClickListener(v->{
+                v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                host.launchDownload(e);
+            });
+            row.setOnLongClickListener(v->{
+                v.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE);
+                host.launchDownload(e);return true;
+            });
+            return row;
+        }
         row.setOnClickListener(v->{
             v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             // Collapsed tap expands the card; the expanded card itself launches the app.
@@ -761,6 +892,16 @@ final class NativeIsland {
     private int nativeDimension(Field field,Object container){
         try{return field.getInt(container);}catch(IllegalAccessException ex){throw new IllegalStateException(ex);}
     }
+    /**
+     * The capsule container reports 0 height before its first layout pass. A 0 here made the
+     * first island of a download collapse to a tiny cutout circle until the shade forced a
+     * relayout; use OriginOS's 32dp capsule height as the fallback instead.
+     */
+    private int capsuleHeightPx(Object container){
+        int h=nativeDimension(capsuleHeight,container);
+        if(h<=0)h=Math.round(32f*ctx.getResources().getDisplayMetrics().density);
+        return h;
+    }
     /** True while another live activity occupies the island beside the message pill. */
     private boolean otherIslandActivity(){
         try{return sideIsland.invoke(displayInstance.invoke(null))!=null;}
@@ -770,23 +911,90 @@ final class NativeIsland {
     private int officialHalfWidth(View capsule,Object container){
         android.util.DisplayMetrics metrics=capsule.getResources().getDisplayMetrics();
         int screen=Math.min(metrics.widthPixels,metrics.heightPixels);
-        int height=nativeDimension(capsuleHeight,container),cutout=nativeDimension(centerCutout,container);
+        int height=capsuleHeightPx(container),cutout=nativeDimension(centerCutout,container);
         return MessageViews.halfWidth(screen,cutout,height,true);
     }
     private int halfWidth(View capsule,Object container,EntryStore.Entry<Intent> e,boolean left){
         android.util.DisplayMetrics metrics=capsule.getResources().getDisplayMetrics();
         int screen=Math.min(metrics.widthPixels,metrics.heightPixels);
-        int height=nativeDimension(capsuleHeight,container),cutout=nativeDimension(centerCutout,container);
-        Integer unread=host.prefs.getBoolean("show_count",true)?host.store.unread(e.pkg):null;
+        int height=capsuleHeightPx(container),cutout=nativeDimension(centerCutout,container);
         boolean wide=host.prefs.getBoolean("wide",false);
-        int width=MessageViews.adaptiveHalfWidth(ctx,screen,cutout,height,sender(e),rightText(e),displayMode(),unread,wide,left);
-        if(!halfWidthLogged){halfWidthLogged=true;host.module.info("Width basis left="+left+" screen="+screen+" cutout="+cutout+" height="+height+" mode="+displayMode()+" unread="+unread+" wide="+wide+" supplier="+width+" title=\""+sender(e)+"\" body=\""+rightText(e)+"\"");}
+        int fixedWidth=MessageViews.clampFixedWidth(host.prefs.getInt("wide_width",MessageViews.DEFAULT_FIXED_WIDTH));
+        if(e.payload.getIntExtra("download",0)!=0){
+            boolean downloadPercent="percent".equals(host.prefs.getString("download_style","ring"));
+            int downloadWidth=MessageViews.downloadHalfWidth(ctx,screen,cutout,height,downloadLabel(e),wide,left,fixedWidth,
+                    !downloadPercent,downloadPercent);
+            int downloadCap=otherIslandActivity()?(left?dualLeftRowCap:dualRightRowCap):-1;
+            if(downloadCap>0)downloadWidth=Math.min(downloadWidth,downloadCap);
+            return downloadWidth;
+        }
+        Integer unread=host.prefs.getBoolean("show_count",true)?host.store.unread(e.pkg):null;
+        int width=MessageViews.adaptiveHalfWidth(ctx,screen,cutout,height,sender(e),rightText(e),displayMode(),unread,wide,left,fixedWidth);
+        int dualCap=otherIslandActivity()?(left?dualLeftRowCap:dualRightRowCap):-1;
+        if(dualCap>0)width=Math.min(width,dualCap);
+        if(!halfWidthLogged){halfWidthLogged=true;host.module.info("Width basis left="+left+" screen="+screen+" cutout="+cutout+" height="+height+" mode="+displayMode()+" unread="+unread+" wide="+wide+" fixedWidth="+fixedWidth+" supplier="+width+" title=\""+sender(e)+"\" body=\""+rightText(e)+"\"");}
         return width;
+    }
+    /** Right-side download glyphs copy the same foreground colour used by the left label. */
+    private int downloadForeground(ViewGroup capsule){
+        if(customBackground)return Color.WHITE;
+        Integer bg=capsuleBackgroundColor(capsule);
+        if(bg!=null){
+            double lum=(0.2126*Color.red(bg)+0.7152*Color.green(bg)+0.0722*Color.blue(bg))/255.0;
+            return lum>0.58?Color.BLACK:Color.WHITE;
+        }
+        return Color.WHITE;
+    }
+    private Integer capsuleBackgroundColor(ViewGroup capsule){
+        java.util.ArrayList<View> views=new java.util.ArrayList<>();
+        views.add(capsule);
+        try{Object container=parentContainer.get(capsule);if(container instanceof View)views.add((View)container);}catch(Throwable ignored){}
+        android.view.ViewParent p=capsule.getParent();
+        for(int i=0;i<3&&p instanceof View;i++){views.add((View)p);p=p.getParent();}
+        for(View v:views){
+            Integer c=drawableColor(v.getBackground());
+            if(c!=null)return c;
+        }
+        return null;
+    }
+    private Integer drawableColor(android.graphics.drawable.Drawable d){
+        if(d instanceof android.graphics.drawable.ColorDrawable){
+            int c=((android.graphics.drawable.ColorDrawable)d).getColor();
+            return (c>>>24)>128?c:null;
+        }
+        if(d instanceof android.graphics.drawable.GradientDrawable){
+            android.content.res.ColorStateList cs=((android.graphics.drawable.GradientDrawable)d).getColor();
+            if(cs!=null){int c=cs.getDefaultColor();if((c>>>24)>128)return c;}
+        }
+        return null;
     }
     private String sender(EntryStore.Entry<Intent> e){String s=e.payload.getStringExtra("title");return s==null||s.isEmpty()?e.payload.getStringExtra("label"):s;}
     private MessageDisplay displayMode(){return MessageDisplay.read(host.prefs);}
     private boolean usesPortrait(){return displayMode().avatarLeft;}
     private String rightText(EntryStore.Entry<Intent> e){return displayMode().rightText(e.payload.getStringExtra("body"),sender(e),e.payload.getStringExtra("label"));}
+    private String downloadLabel(EntryStore.Entry<Intent> e){
+        String label=e.payload.getStringExtra("label");
+        if(label==null||label.isEmpty())label=sender(e);
+        return label;
+    }
+    private String downloadIconPkg(EntryStore.Entry<Intent> e){
+        String pkg=e.payload.getStringExtra("download_pkg");
+        return pkg==null||pkg.isEmpty()?e.pkg:pkg;
+    }
+    private static String downloadText(Intent p){
+        boolean indeterminate=p.getBooleanExtra("progress_indeterminate",false);
+        return indeterminate?"下载中":DownloadStatus.percent(p.getIntExtra("progress",0),p.getIntExtra("progress_max",0),false)+"%";
+    }
+    /** Progress updates redraw the existing ring/text in place; no native re-notify or flicker. */
+    void updateDownloadProgress(int percent,boolean indeterminate){
+        Runnable update=()->{
+            MessageViews.ProgressRingView ring=progressRing==null?null:progressRing.get();
+            TextView pct=progressPercent==null?null:progressPercent.get();
+            if(ring!=null)ring.setProgress(percent,indeterminate);
+            if(pct!=null)pct.setText(indeterminate?"下载中":percent+"%");
+        };
+        if(Looper.myLooper()==Looper.getMainLooper())update.run();else host.main.post(update);
+    }
     private android.graphics.Bitmap avatar(EntryStore.Entry<Intent> e){return SenderAvatar.decode(e.payload.getByteArrayExtra(SenderAvatar.EXTRA));}
     /** Monotonic node token: every re-render looks like fresh content to the native controller. */
     private int nodeSeq;
@@ -805,13 +1013,16 @@ final class NativeIsland {
         currentMainOurs=true;
         if(cleanup!=null)endHandoffCleanup(cleanup,"new module content");
         cardCapsule=null;openCard=null;cardVisible=false;
+        progressRing=new java.lang.ref.WeakReference<>(null);
+        progressPercent=new java.lang.ref.WeakReference<>(null);
         Object b=builderClass.getDeclaredConstructor().newInstance();
         Intent p=e.payload;boolean pickup=PickupCodes.isPickupKey(e.key);
-        // The pinned pickup must yield the main slot whenever an ordinary message is present.
+        boolean download=p.getIntExtra("download",0)!=0;
+                // The pinned pickup must yield the main slot whenever an ordinary message is present.
         // If "messages stay" is enabled, it still applies to ordinary messages on their own;
         // while a pickup is pinned, the message is deliberately transient so it can hand the
         // main slot back to the pickup after its normal timeout.
-        boolean permanent=pickup||(host.prefs.getBoolean("permanent",false)&&!host.hasPickup());
+        boolean permanent=download||pickup||(host.prefs.getBoolean("permanent",false)&&!host.hasPickup());
         String pickupCode=pickup?p.getStringExtra("pickup_code"):null;
         call(b,"buildId",String.class,Wire.PREFIX+e.key);
         if(!originOs5)call(b,"buildNotificationId",String.class,Wire.PREFIX+e.key);
@@ -828,21 +1039,24 @@ final class NativeIsland {
         call(b,"buildAtomIslandsType",int.class,2);
         // A normal message must take the main slot so its timeout and swipe work normally;
         // the pinned pickup only needs the left side, then returns to main when the message ends.
-        call(b,"buildPriority",int.class,pickup?3:2);
+        // Download and message are the transient islands: they must outrank persistent call,
+        // pickup and charging islands and take the main capsule while they are present.
+        call(b,"buildPriority",int.class,download?PRIORITY_DOWNLOAD:(pickup?PRIORITY_PICKUP:PRIORITY_MESSAGE));
         // AtomIslandsComparator ranks the call/message scene group above music and navigation,
         // so a fresh message takes the main slot while the running realtime island folds left.
         call(b,"buildScene",String.class,"MMS");
         call(b,"buildLeftTemplate",int.class,1);
         call(b,"buildRightTemplate",int.class,4);
-        android.graphics.Bitmap portrait=pickup?null:(usesPortrait()?avatar(e):null);
-        android.graphics.drawable.Icon icon=pickup?IslandIcons.pickupIcon(ctx,p.getStringExtra("pickup_courier"),e.pkg)
-                :(portrait==null?appIcon(e.pkg):Icon.createWithBitmap(portrait));
+        android.graphics.Bitmap portrait=(pickup||download)?null:(usesPortrait()?avatar(e):null);
+        android.graphics.drawable.Icon icon=download?appIcon(e.pkg):(pickup?IslandIcons.pickupIcon(ctx,p.getStringExtra("pickup_courier"),e.pkg)
+                :(portrait==null?appIcon(e.pkg):Icon.createWithBitmap(portrait)));
         call(b,"buildLeftIcon",Icon.class,icon);
-        String title=p.getStringExtra("title");if(title==null||title.isEmpty())title=p.getStringExtra("label");
-        MessageDisplay style=pickup?MessageDisplay.CONTENT:displayMode();
+        String title=download?downloadLabel(e):p.getStringExtra("title");
+        if(title==null||title.isEmpty())title=p.getStringExtra("label");
+        MessageDisplay style=(pickup||download)?MessageDisplay.CONTENT:displayMode();
         // 右侧显示消息内容时，联系人名字放在左侧；右侧显示名字时左侧只留图标。
-        call(b,"buildLeftContent",CharSequence.class,pickup?title:(style.iconOnlyLeft()?"":title));
-        call(b,"buildRightContent",CharSequence.class,pickup?pickupCode:rightText(e));
+        call(b,"buildLeftContent",CharSequence.class,download||pickup?title:(style.iconOnlyLeft()?"":title));
+        call(b,"buildRightContent",CharSequence.class,download?downloadText(p):(pickup?pickupCode:rightText(e)));
         call(b,"buildIslandClick",int.class,0);
         call(b,"buildClickIslandResp",PendingIntent.class,p.getParcelableExtra("click"));
         call(b,"buildTemplateCard",int.class,6);
@@ -860,12 +1074,36 @@ final class NativeIsland {
         call(b,"buildNewNode",int.class,nextNode(e.generation));
         call(b,"buildForceShow",boolean.class,false);
         receiverClass.getMethod("notifyAtomIsland",builderClass).invoke(receiver,b);
+        // The very first capsule of a download can be measured before the native container has
+        // its size; nudge one relayout after the window exists so it never stays a cutout circle.
+        if(download)host.main.postDelayed(this::nudgeCapsuleLayout,450L);
+    }
+    private void nudgeCapsuleLayout(){
+        for(java.lang.ref.WeakReference<ViewGroup> ref:lastCapsule.values()){
+            ViewGroup v=ref.get();if(v==null)continue;
+            v.requestLayout();
+            android.view.ViewParent p=v.getParent();
+            if(p instanceof View)((View)p).requestLayout();
+        }
+        // A freshly posted download can be bound before generateLeft/RightIslandView has run, so
+        // the native bounds were calculated from 0-wide content and froze at cutout size even
+        // after our row gets measured. Re-run the native bounds update once the row has a size.
+        host.main.postDelayed(this::recomputeCapsuleBounds,120L);
+    }
+    private void recomputeCapsuleBounds(){
+        try{
+            Object animator=lastAnimator==null?null:lastAnimator.get();
+            if(animator!=null)updateCapsuleBoundsMethod.invoke(animator);
+            else host.module.info("Capsule bounds refresh unavailable");
+        }catch(Throwable t){host.module.error("Recompute capsule bounds",t);}
     }
     private Icon appIcon(String pkg)throws Exception{
         return IslandIcons.icon(ctx,pkg);
     }
     void remove(String key)throws Exception{
+        lastRemovedAt=SystemClock.uptimeMillis();
         if(openCard!=null&&openCard.key.equals(key)){openCard=null;cardCapsule=null;}
+        progressRing=new java.lang.ref.WeakReference<>(null);progressPercent=new java.lang.ref.WeakReference<>(null);
         capsuleColors.clear();
         currentMainOurs=false;
         receiverClass.getMethod("deleteAtomIsland",String.class).invoke(receiver,Wire.PREFIX+key);

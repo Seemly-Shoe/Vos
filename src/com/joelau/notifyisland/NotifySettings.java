@@ -76,6 +76,9 @@ public final class NotifySettings {
     private static final String K_SCOPE = "scope_packages";
     private static final String K_SHOW_COUNT = "show_count";
     private static final String K_WIDE = "wide";
+    private static final String K_WIDE_WIDTH = "wide_width";
+    private static final String K_DOWNLOAD_ISLAND = "download_island";
+    private static final String K_DOWNLOAD_STYLE = "download_style";
     private static final String K_CUSTOM_BG = "custom_bg";
     private static final String K_CALL_ISLAND = "call_island";
     private static final String K_CALL_AVATAR = "call_contact_avatar";
@@ -358,6 +361,31 @@ public final class NotifySettings {
         putBool(K_WIDE, v);
     }
 
+    /** 固定宽度：38%–60%（476–756，步进 4，基准 1260）；自适应模式也受同一上下限约束。 */
+    public static int wideWidth() {
+        return MessageViews.clampFixedWidth(prefs().getInt(K_WIDE_WIDTH, MessageViews.DEFAULT_FIXED_WIDTH));
+    }
+
+    public static void setWideWidth(int v) {
+        putInt(K_WIDE_WIDTH, MessageViews.clampFixedWidth(v));
+    }
+
+    public static boolean downloadIsland() {
+        return prefs().getBoolean(K_DOWNLOAD_ISLAND, true);
+    }
+
+    public static void setDownloadIsland(boolean v) {
+        putBool(K_DOWNLOAD_ISLAND, v);
+    }
+
+    public static String downloadStyle() {
+        return "percent".equals(prefs().getString(K_DOWNLOAD_STYLE, "ring")) ? "percent" : "ring";
+    }
+
+    public static void setDownloadStyle(String v) {
+        putString(K_DOWNLOAD_STYLE, "percent".equals(v) ? "percent" : "ring");
+    }
+
     public static boolean customBg() {
         return prefs().getBoolean(K_CUSTOM_BG, false);
     }
@@ -567,6 +595,9 @@ public final class NotifySettings {
                     .putBoolean(K_ENABLED, local.getBoolean(K_ENABLED, true))
                     .putBoolean(K_SHOW_COUNT, local.getBoolean(K_SHOW_COUNT, true))
                     .putBoolean(K_WIDE, local.getBoolean(K_WIDE, false))
+                    .putInt(K_WIDE_WIDTH, MessageViews.clampFixedWidth(local.getInt(K_WIDE_WIDTH, MessageViews.DEFAULT_FIXED_WIDTH)))
+                    .putBoolean(K_DOWNLOAD_ISLAND, local.getBoolean(K_DOWNLOAD_ISLAND, true))
+                    .putString(K_DOWNLOAD_STYLE, "percent".equals(local.getString(K_DOWNLOAD_STYLE, "ring")) ? "percent" : "ring")
                     .putBoolean(K_PERMANENT, local.getBoolean(K_PERMANENT, false))
                     .putString(MessageDisplay.LEFT_PREF,
                             style.avatarLeft ? MessageDisplay.LEFT_AVATAR : MessageDisplay.LEFT_ICON)
@@ -755,6 +786,14 @@ public final class NotifySettings {
     private static void putInt(String key, int v) {
         try {
             prefs().edit().putInt(key, v).apply();
+        } catch (Throwable ignored) {
+        }
+        reload();
+    }
+
+    private static void putString(String key, String v) {
+        try {
+            prefs().edit().putString(key, v).apply();
         } catch (Throwable ignored) {
         }
         reload();

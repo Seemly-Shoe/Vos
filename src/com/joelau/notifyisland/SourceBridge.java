@@ -9,7 +9,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.service.notification.*;
+import android.content.pm.ResolveInfo;
 import java.lang.reflect.Method;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -20,7 +24,23 @@ final class SourceBridge {
     private Context context; private volatile NotificationListenerService listener;
     private final Set<String> callLogged=ConcurrentHashMap.newKeySet();
     private final Set<String> tracked=ConcurrentHashMap.newKeySet();
+    private final Set<String> activeDownloads=ConcurrentHashMap.newKeySet();
+    private final Map<String,String[]> downloadTargets=new ConcurrentHashMap<>();
+    private volatile java.util.List<String[]> launchApps;
+    private volatile long launchAppsAt;
     private final Set<String> playbackLogged=ConcurrentHashMap.newKeySet();
+    private boolean scannedActive;
+    /** SystemUI sometimes delivers ongoing download updates only when the shade opens; poll
+     *  active notifications so a download island appears on its own as soon as it starts. */
+    private final Runnable downloadPoll=new Runnable(){public void run(){
+        main.postDelayed(this,800L);
+        try{
+            if(context==null||listener==null||!prefs.getBoolean("enabled",true)||!prefs.getBoolean("download_island",true))return;
+            android.os.PowerManager pm=(android.os.PowerManager)context.getSystemService(Context.POWER_SERVICE);
+            if(pm!=null&&!pm.isInteractive())return;
+            collector.execute(SourceBridge.this::scanActiveDownloads);
+        }catch(Throwable ignored){}
+    }};
     /** Packages that post a plain ongoing notification while a video is playing. */
     private static final Set<String> VIDEO_PACKAGES=new java.util.HashSet<>(java.util.Arrays.asList(
             "com.ss.android.ugc.aweme","com.ss.android.ugc.aweme.lite","com.ss.android.ugc.live",
@@ -49,7 +69,12 @@ final class SourceBridge {
                     Object result=chain.proceed();
                     try{
                         listener=(NotificationListenerService)chain.getThisObject();
-                        if(context==null)attach(listener.getApplicationContext());
+                        boolean first=context==null;
+                        if(first)attach(listener.getApplicationContext());
+                        if(first&&!scannedActive){
+                            scannedActive=true;
+                            collector.execute(this::scanActiveDownloads);
+                        }
                         StatusBarNotification s=(StatusBarNotification)chain.getArg(0);
                         if(s!=null)collector.execute(()->{
                             try{if(posted){pickup(s);post(s);}else removed(s.getKey());}
@@ -61,10 +86,70 @@ final class SourceBridge {
             }
         }
         if(count==0)throw new NoSuchMethodException("Notification callbacks");
+        // Capture the listener service as soon as SystemUI binds it, instead of waiting for
+        // the first posted callback (which can be delayed until the notification shade opens).
+        for(String name:new String[]{"onCreate","onListenerConnected"}){
+            Method target=null;
+            try{target=cls.getDeclaredMethod(name);}catch(NoSuchMethodException ignored){}
+            if(target==null){try{target=Class.forName("android.service.notification.NotificationListenerService",false,cl).getDeclaredMethod(name);}catch(Throwable ignored){}}
+            if(target==null)continue;
+            try{
+                final String hookName=name;
+                module.hook(target).intercept(chain->{
+                    Object result=chain.proceed();
+                    try{captureListener(chain.getThisObject());}catch(Throwable t){module.error("Listener capture "+hookName,t);}
+                    return result;
+                });
+            }catch(Throwable t){module.info("Listener capture hook unavailable: "+name);}
+        }
         // A changed optional filter must not prevent notification collection from starting.
         try{HeadsUpFilter.install(module,cl,this::suppressHeadsUp);}
         catch(Throwable t){module.error("Heads-up filtering unavailable; retaining banners",t);}
         module.info("Notification callbacks installed: "+count);
+    }
+    private void captureListener(Object obj){
+        if(!(obj instanceof NotificationListenerService))return;
+        if(!"com.android.systemui.statusbar.NotificationListener".equals(obj.getClass().getName()))return;
+        NotificationListenerService current=(NotificationListenerService)obj;
+        listener=current;
+        module.info("Notification listener captured early");
+        if(context==null)try{attach(current.getApplicationContext());}catch(Throwable t){module.error("Listener attach",t);}
+    }
+    /** SystemUI can attach while a download is already running; replay those notifications once
+     *  and keep polling active ones so progress notifications never wait for the shade. */
+    private void scanActiveDownloads(){
+        try{
+            NotificationListenerService current=listener;
+            if(current==null||context==null)return;
+            StatusBarNotification[] all=current.getActiveNotifications();
+            if(all==null)return;
+            Set<String> seen=new HashSet<>();
+            for(StatusBarNotification sbn:all){
+                Notification n=sbn.getNotification();
+                if(n==null||(n.flags&Notification.FLAG_GROUP_SUMMARY)!=0)continue;
+                if(downloadStatus(n)==null||!eligible(sbn))continue;
+                seen.add(sbn.getKey());
+                post(sbn);
+            }
+            for(String old:new java.util.ArrayList<>(activeDownloads)){
+                if(!seen.contains(old)){activeDownloads.remove(old);removed(old);}
+            }
+            activeDownloads.addAll(seen);
+        }catch(Throwable t){module.error("Scan active downloads",t);}
+    }
+    /**
+     * Determinate or indeterminate progress notification from a message-scope app.
+     * Media transports also carry progress-like extras on some ROMs, so they are excluded.
+     */
+    private DownloadStatus downloadStatus(Notification n){
+        if(n==null||n.extras==null||callLike(n))return null;
+        Bundle x=n.extras;
+        String template=String.valueOf(x.getCharSequence(Notification.EXTRA_TEMPLATE,""));
+        boolean mediaTemplate=template.contains("MediaStyle");
+        boolean mediaSession=x.containsKey(Notification.EXTRA_MEDIA_SESSION)
+                ||x.containsKey("android.mediaSession")||x.containsKey("media_session");
+        if(mediaTemplate||mediaSession||Notification.CATEGORY_TRANSPORT.equals(n.category))return null;
+        return DownloadStatus.parse(x);
     }
     /** Reads every posted notification, even outside the message scope, for pickup codes. */
     private void pickup(StatusBarNotification s){
@@ -172,6 +257,7 @@ final class SourceBridge {
         module.info("SystemUI bridge ready; avatar profile="+profile);
         prefs.registerOnSharedPreferenceChangeListener(settings);
         main.post(this::requestWake);
+        main.postDelayed(downloadPoll,800L);
     }
     private void requestWake(){
         if(!prefs.getBoolean("enabled",true))return;
@@ -275,6 +361,7 @@ final class SourceBridge {
         if(context==null||!eligible(s))return;
         Notification n=s.getNotification();if(n==null||(n.flags&Notification.FLAG_GROUP_SUMMARY)!=0)return;
         Bundle x=n.extras==null?Bundle.EMPTY:n.extras;
+        DownloadStatus download=downloadStatus(n);
         String title=stripAggregate(bounded(x.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE,x.getCharSequence(Notification.EXTRA_TITLE)),160));
         String body=bounded(x.getCharSequence(Notification.EXTRA_BIG_TEXT,x.getCharSequence(Notification.EXTRA_TEXT)),4000);
         int number=Math.max(1,n.number);String fingerprint=s.getPostTime()+"\n"+title+"\n"+body;
@@ -289,17 +376,25 @@ final class SourceBridge {
                 fingerprint=b.getLong("time")+"\n"+sender+"\n"+body;
             }
         }
-        if(body.isEmpty()&&title.isEmpty())return;
+        if(body.isEmpty()&&title.isEmpty()&&download==null)return;
         String shortcut=n.getShortcutId();
         String conversation=s.getUserId()+":"+s.getPackageName()+":"+(shortcut==null?s.getKey():shortcut);
         String label=s.getPackageName();
         try{label=String.valueOf(context.getPackageManager().getApplicationLabel(context.getPackageManager().getApplicationInfo(s.getPackageName(),0)));}catch(Exception ignored){}
+        if(download!=null&&title.isEmpty())title=label;
         Intent out=new Intent(Wire.EVENT).setPackage(Wire.PLUGIN).putExtra("op","post")
             .putExtra("key",s.getKey()).putExtra("package",s.getPackageName()).putExtra("user",s.getUserId())
             .putExtra("conversation",conversation).putExtra("title",title).putExtra("body",body)
             .putExtra("label",label).putExtra("number",number).putExtra("fingerprint",fingerprint)
             .putExtra("postTime",s.getPostTime()).putExtra("click",n.contentIntent)
-            .putExtra("call",callLike(n)?1:0).putExtra("call_type",callType(x));
+            .putExtra("call",callLike(n)?1:0).putExtra("call_type",callType(x))
+            .putExtra("call_fullscreen",n.fullScreenIntent!=null?1:0);
+        if(download!=null){
+            String[] target=downloadTargetFor(s.getKey(),title,body,s.getPackageName());
+            if(target!=null){out.putExtra("download_label",target[0]).putExtra("download_pkg",target[1]);}
+        }
+        if(download!=null)out.putExtra("download",1).putExtra("progress",download.progress)
+                .putExtra("progress_max",download.max).putExtra("progress_indeterminate",download.indeterminate);
         // Voice-call notifications often keep the peer name in the sub text, info text or the
         // expanded lines while the title only repeats the application name.
         StringBuilder alt=new StringBuilder();
@@ -371,7 +466,42 @@ final class SourceBridge {
     private static final String[] CALL_BOILER={"语音通话中","视频通话中","正在通话中","邀请你语音通话","邀请你视频通话",
             "邀请你通话","向您发起通话","发起通话","的语音通话","的视频通话","语音通话","视频通话","通话中","通话","来电",
             "正在呼叫我","正在呼叫你","等待对方接听","正在等待对方接听","正在等待","正在呼叫"};
-    private void removed(String key){if(tracked.remove(key)&&context!=null)main.post(()->{pending.remove(key);context.sendBroadcast(new Intent(Wire.EVENT).setPackage(Wire.PLUGIN).putExtra("op","remove").putExtra("key",key));});}
+    /** Downloads are usually named after the app being downloaded (e.g. 鸣潮_4.0.1...apk);
+     *  resolve its installed icon and label instead of showing the browser doing the download. */
+    private String[] downloadTargetFor(String key,String title,String body,String sourcePkg){
+        String cacheKey=key+"\n"+title+"\n"+body;
+        String[] cached=downloadTargets.get(cacheKey);
+        if(cached!=null)return cached.length==0?null:cached;
+        String[] resolved=null;
+        try{
+            String hay=((title==null?"":title)+" "+(body==null?"":body)).toLowerCase(Locale.ROOT);
+            java.util.List<String[]> apps=launchApps;
+            if(apps==null||SystemClock.elapsedRealtime()-launchAppsAt>600000L){
+                android.content.pm.PackageManager pm=context.getPackageManager();
+                java.util.List<ResolveInfo> ris=pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);
+                java.util.LinkedHashMap<String,String[]> map=new java.util.LinkedHashMap<>();
+                for(ResolveInfo ri:ris){
+                    if(ri.activityInfo==null)continue;
+                    String pkg=ri.activityInfo.packageName;
+                    if(pkg==null||pkg.equals(sourcePkg))continue;
+                    CharSequence cs=ri.loadLabel(pm);
+                    String label=cs==null?"":cs.toString().trim();
+                    if(label.length()<2||map.containsKey(pkg))continue;
+                    map.put(pkg,new String[]{label.toLowerCase(Locale.ROOT),label,pkg});
+                }
+                apps=new java.util.ArrayList<>(map.values());launchApps=apps;launchAppsAt=SystemClock.elapsedRealtime();
+            }
+            String[] best=null;int bestLen=0;
+            for(String[] app:apps){
+                if(app[0].length()>bestLen&&hay.contains(app[0])){best=app;bestLen=app[0].length();}
+            }
+            if(best!=null){resolved=new String[]{best[1],best[2]};module.info("Download target resolved: "+resolved[0]+" pkg="+resolved[1]+" title=\""+title+"\"");}
+        }catch(Throwable t){module.error("Resolve download target",t);}
+        if(downloadTargets.size()>128)downloadTargets.clear();
+        downloadTargets.put(cacheKey,resolved==null?new String[0]:resolved);
+        return resolved;
+    }
+    private void removed(String key){activeDownloads.remove(key);if(tracked.remove(key)&&context!=null)main.post(()->{pending.remove(key);context.sendBroadcast(new Intent(Wire.EVENT).setPackage(Wire.PLUGIN).putExtra("op","remove").putExtra("key",key));});}
     static String bounded(CharSequence s,int max){if(s==null)return "";String t=s.toString();return t.length()>max?t.substring(0,max):t;}
     // Drop the aggregated "（N条新消息）" / "(N条新消息)" suffix so the island keeps the contact name only.
     private static String stripAggregate(CharSequence s){

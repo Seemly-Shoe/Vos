@@ -1,7 +1,9 @@
 package com.joelau.notifyisland;
 
 import android.content.Context;
+import android.app.ActivityManager;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
@@ -23,7 +25,11 @@ import java.util.*;
  * user switches to speaker, mutes or moves to a headset.
  */
 final class CallWatcher {
-    /** Reliable, known-good peers; used when "every app" is switched off. */
+    /**
+     * Apps whose own VoIP wording is trustworthy and whose pickup moment is known. The call
+     * island only ever listens to apps the user selected in 「选择应用」(scope_packages); this
+     * list is kept for matching well-known VoIP package names and for the timed-clock behaviour.
+     */
     private static final Set<String> PACKAGES=new LinkedHashSet<>(Arrays.asList(
             "com.tencent.mm","com.tencent.mobileqq","com.tencent.tim"));
     /**
@@ -67,7 +73,14 @@ final class CallWatcher {
     /** The pill was raised by the call notification alone, before any audio client existed. */
     private boolean noticeOnly;
     private boolean noticeAnswered;
+    private boolean noticeFullscreen;
     private long noticeGoneAt;
+    private String activeName;
+    private String lastForegroundClass;
+    /** Recent contact avatars survive notification removal, so foreground calls still have a face. */
+    private final LinkedHashMap<String,byte[]> contactAvatars=new LinkedHashMap<>(32,0.75f,true){
+        @Override protected boolean removeEldestEntry(Map.Entry<String,byte[]> eldest){return size()>64;}
+    };
     private long sessionStart;
     private boolean ringLogged;
     /** Last package/mic pair reported to logcat, so only real transitions are logged. */
@@ -126,6 +139,11 @@ final class CallWatcher {
                 // notification (ringing inbound, no audio client yet) gets the ring window.
                 long limit=noticeOnly?(noticeGoneAt>0?NOTICE_GONE_MS
                         :(noticeAnswered?NOTICE_ANSWERED_MS:NOTICE_HOLD_MS)):HANGOVER_MS;
+                // Newer WeChat/OriginOS builds remove the call notification as soon as the
+                // full-screen incoming call page opens, and during that transition the
+                // voice-communication client can also disappear briefly. The full-screen call
+                // page is still the live call, so keep the pill until that UI leaves.
+                if(activePackage!=null&&callUiForeground(activePackage))lastSeen=now;
                 if(activePackage!=null&&now-lastSeen>=limit)end();
             }else if(!pkg.equals(activePackage)){
                 begin(pkg,connected);
@@ -147,21 +165,25 @@ final class CallWatcher {
     private void end(){
         String pkg=activePackage;
         activePackage=null;dismissed=false;started=false;noticeOnly=false;noticeAnswered=false;noticeGoneAt=0;
-        sessionStart=0;ringLogged=false;
+        sessionStart=0;ringLogged=false;activeName=null;noticeFullscreen=false;
         try{host.island().destroyCallIsland();}catch(Throwable t){host.module.error("Hide call island",t);}
         host.module.info("Call island ended for "+pkg);
     }
 
     private void begin(String pkg,boolean connected){
         activePackage=pkg;lastSeen=SystemClock.elapsedRealtime();sessionStart=lastSeen;ringLogged=false;
-        dismissed=false;connectedNow=connected;callConnected=connected;
+        dismissed=false;connectedNow=connected;callConnected=connected;noticeFullscreen=false;
         if(!enabled()){
             host.module.info("Call island disabled; "+pkg+" detected only");
             return;
         }
         EntryStore.Entry<Intent> entry=bestEntry(pkg);
         String name=callerName(entry,pkg);
+        activeName=name;
         android.graphics.Bitmap avatar=avatarOf(entry);
+        byte[] entryAvatar=entry==null?null:entry.payload.getByteArrayExtra(SenderAvatar.EXTRA);
+        if(entryAvatar!=null)cacheAvatar(pkg,name,entryAvatar);
+        if(avatar==null)avatar=cachedAvatar(pkg,name);
         host.module.info("Call island pkg="+pkg+" name="+name+" avatar="+(avatar!=null)
                 +" phase="+(connected?"connected":"dialing")+" mic="+micNow);
         long settle=Math.max(0,Math.min(800,host.prefs.getInt("call_settle_ms",300)));
@@ -193,7 +215,10 @@ final class CallWatcher {
     void peer(String pkg,String name,byte[] avatar){
         if(activePackage==null||!pkg.equals(activePackage))return;
         if(name==null||name.isBlank())return;
+        activeName=name;
+        if(avatar!=null)cacheAvatar(pkg,name,avatar);
         android.graphics.Bitmap bitmap=avatar==null?null:SenderAvatar.decode(avatar);
+        if(bitmap==null)bitmap=cachedAvatar(pkg,name);
         try{host.island().updateCallIsland(pkg,name,bitmap);}
         catch(Throwable t){host.module.error("Update call island",t);}
     }
@@ -204,7 +229,7 @@ final class CallWatcher {
      * the caller side also posts "等待对方接听" before any usable client exists. Whichever comes
      * first raises "正在呼叫中"; the audio path then takes over the clock.
      */
-    void onCallNotice(String pkg,String title,String body,String alt,byte[] avatarBytes){
+    void onCallNotice(String pkg,String title,String body,String alt,byte[] avatarBytes,boolean fullscreen){
         if(!enabled()||!accepted(pkg))return;
         String text=(title==null?"":title)+"\n"+(body==null?"":body)+"\n"+(alt==null?"":alt);
         // A finished call leaves a notification behind ("未接来电", "通话结束"): never a live pill.
@@ -213,15 +238,19 @@ final class CallWatcher {
         boolean answered=text.contains("通话中")||text.contains("已接通")||text.contains("正在语音通话")
                 ||text.contains("正在视频通话");
         String name=noticeName(title,body,alt,pkg);
+        if(avatarBytes!=null)cacheAvatar(pkg,name,avatarBytes);
         android.graphics.Bitmap avatar=SenderAvatar.decode(avatarBytes);
+        if(avatar==null)avatar=cachedAvatar(pkg,name);
         // WeChat's call notification says "通话中" the moment the call page opens, so for it the
         // wording is not an answer signal at all: only the voice capture may start the clock.
         if(answered&&!RAW_CLOCK.contains(pkg))noticeAnswered=true;
         if(activePackage==null){
-            startFromNotice(pkg,name,avatar);
+            startFromNotice(pkg,name,avatar,fullscreen);
             return;
         }
         if(!pkg.equals(activePackage))return;
+        if(fullscreen)noticeFullscreen=true;
+        if(name!=null&&!name.isBlank())activeName=name;
         lastSeen=SystemClock.elapsedRealtime();
         try{
             if(name!=null&&!name.isBlank())host.island().updateCallIsland(pkg,name,avatar);
@@ -240,10 +269,11 @@ final class CallWatcher {
         host.module.info("Call notification gone for "+pkg);
     }
 
-    private void startFromNotice(String pkg,String name,android.graphics.Bitmap avatar){
+    private void startFromNotice(String pkg,String name,android.graphics.Bitmap avatar,boolean fullscreen){
         activePackage=pkg;lastSeen=SystemClock.elapsedRealtime();sessionStart=lastSeen;ringLogged=false;
         dismissed=false;
-        noticeOnly=true;noticeAnswered=false;noticeGoneAt=0;connectedNow=false;callConnected=false;
+        noticeOnly=true;noticeAnswered=false;noticeGoneAt=0;noticeFullscreen=fullscreen;
+        activeName=name;connectedNow=false;callConnected=false;
         host.module.info("Call island from notification pkg="+pkg+" name="+name+" avatar="+(avatar!=null));
         try{
             if(TIMED.contains(pkg))host.island().showCallIsland(pkg,0L,name,avatar);
@@ -319,6 +349,86 @@ final class CallWatcher {
         return (title==null?"":title)+(body==null?"":body)+(alt==null?"":alt);
     }
 
+    /**
+     * The latest OriginOS/WeChat notifications carry the contact avatar for both messages and
+     * calls. A call notice can occasionally arrive without the bitmap (or replace the message
+     * notice that had it); reuse the newest matching contact avatar from our local notification
+     * store so the call island still shows the same face.
+     */
+    void rememberAvatar(String pkg,String title,String body,String alt,byte[] bytes){
+        if(pkg==null||bytes==null||bytes.length==0)return;
+        try{
+            if(SenderAvatar.isPackageIcon(host.context(),pkg,bytes))return;
+            String label=appLabel(pkg);
+            String name=clean(title,label);
+            if(name==null)name=clean(body,label);
+            if(name==null||name.isBlank()||name.equals(label))return;
+            cacheAvatar(pkg,name,bytes);
+            if(alt!=null)for(String piece:alt.split("\u0001")){
+                String altName=clean(piece,label);
+                if(altName!=null&&altName.equals(name))continue;
+            }
+        }catch(Throwable ignored){}
+    }
+    private void cacheAvatar(String pkg,String name,byte[] bytes){
+        if(pkg==null||name==null||name.isBlank()||bytes==null||bytes.length==0)return;
+        contactAvatars.put(pkg+"\n"+name.trim().toLowerCase(Locale.ROOT),bytes);
+    }
+    private android.graphics.Bitmap cachedAvatar(String pkg,String name){
+        if(pkg==null||name==null||name.isBlank()||!host.prefs.getBoolean("call_contact_avatar",true))return null;
+        String label=appLabel(pkg);
+        try{
+            byte[] cached=contactAvatars.get(pkg+"\n"+name.trim().toLowerCase(Locale.ROOT));
+            if(cached!=null){
+                android.graphics.Bitmap bitmap=SenderAvatar.decode(cached);
+                if(bitmap!=null)return bitmap;
+            }
+            List<EntryStore.Entry<Intent>> entries=host.store.entriesFor(pkg);
+            if(entries==null)return null;
+            for(int i=entries.size()-1;i>=0;i--){
+                EntryStore.Entry<Intent> item=entries.get(i);
+                byte[] bytes=item.payload.getByteArrayExtra(SenderAvatar.EXTRA);
+                if(bytes==null||bytes.length==0)continue;
+                if(!matchesContact(item,name,label))continue;
+                android.graphics.Bitmap bitmap=SenderAvatar.decode(bytes);
+                if(bitmap!=null)return bitmap;
+            }
+        }catch(Throwable ignored){}
+        return null;
+    }
+    private boolean matchesContact(EntryStore.Entry<Intent> item,String name,String label){
+        String title=clean(item.payload.getStringExtra("title"),label);
+        if(name.equals(title))return true;
+        String body=clean(item.payload.getStringExtra("body"),label);
+        if(name.equals(body))return true;
+        String alt=item.payload.getStringExtra("alt");
+        if(alt!=null)for(String piece:alt.split("\u0001")){
+            if(name.equals(clean(piece,label)))return true;
+        }
+        return false;
+    }
+    /** WeChat/OriginOS keeps the unanswered call activity on top while its notification is gone. */
+    private boolean callUiForeground(String pkg){
+        if(pkg==null)return false;
+        try{
+            ActivityManager am=(ActivityManager)host.context().getSystemService(Context.ACTIVITY_SERVICE);
+            if(am==null)return false;
+            List<ActivityManager.RunningTaskInfo> tasks=am.getRunningTasks(3);
+            if(tasks==null||tasks.isEmpty())return false;
+            ComponentName top=tasks.get(0).topActivity;
+            if(top==null||!pkg.equals(top.getPackageName()))return false;
+            String cls=top.getClassName();
+            String lower=cls==null?"":cls.toLowerCase(Locale.ROOT);
+            boolean callLike=lower.contains("voip")||lower.contains("call")||lower.contains("video")
+                    ||lower.contains("voice")||lower.contains("conference")||lower.contains("rtc")
+                    ||(noticeFullscreen&&!lower.contains("launcherui")&&!lower.contains("splash"));
+            if(!callLike&&!cls.equals(lastForegroundClass)){
+                lastForegroundClass=cls;
+                host.module.info("Call foreground activity "+cls);
+            }
+            return callLike;
+        }catch(Throwable ignored){return false;}
+    }
     private android.graphics.Bitmap avatarOf(EntryStore.Entry<Intent> entry){
         if(entry==null||!host.prefs.getBoolean("call_contact_avatar",true))return null;
         return SenderAvatar.decode(entry.payload.getByteArrayExtra(SenderAvatar.EXTRA));
@@ -450,15 +560,17 @@ final class CallWatcher {
         return null;
     }
     /**
-     * Any app that opens a voice-communication client may raise its own call island, unless it is
-     * the OEM dialer (which already has one) or the user limited the island to WeChat/QQ.
+     * The call island is opt-in per app: only packages ticked in 「选择应用」(scope_packages)
+     * may raise it. Everything else — SystemUI, the PC-mode shell ("界面（电脑模式）"), Telecom,
+     * launchers and any other app that happens to hold a voice channel — is ignored, so the
+     * island can never misread a system component as a call.
      */
     private boolean accepted(String pkg){
         if(pkg==null||pkg.isEmpty())return false;
         if(NATIVE_CALL.contains(pkg))return false;
         if(pkg.contains("incallui")||pkg.contains(".dialer")||pkg.contains("telecom"))return false;
-        if(host.prefs.getBoolean("call_island_all",true))return true;
-        return PACKAGES.contains(pkg);
+        Set<String> selected=host.prefs.getStringSet("scope_packages",Wire.DEFAULTS);
+        return selected!=null&&selected.contains(pkg);
     }
     private String processName(int pid){
         try{
@@ -471,7 +583,6 @@ final class CallWatcher {
         try{
             String[] packages=host.context().getPackageManager().getPackagesForUid(uid);
             if(packages==null)return null;
-            for(String name:packages)if(PACKAGES.contains(name))return name;
             for(String name:packages)if(accepted(name))return name;
         }catch(Throwable ignored){}
         return null;

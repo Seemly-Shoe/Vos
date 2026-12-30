@@ -17,6 +17,36 @@ final class IslandHost {
     private boolean launchingSmall;
     private String pickupKey; private EntryStore.Entry<Intent> pickupEntry;
     private long pickupExpireAt; private long pickupSeq; private PendingIntent pickupClick;
+    /** Notification-keyed downloads from selected apps; the newest visible one replaces messages. */
+    private static final class DownloadTask {
+        final String key,pkg,title,label,targetPkg;
+        final int progress,max,user; final boolean indeterminate;
+        final android.app.PendingIntent click; final long postTime;
+        DownloadTask(String key,String pkg,String title,String label,String targetPkg,int progress,int max,
+                boolean indeterminate,android.app.PendingIntent click,int user,long postTime){
+            this.key=key;this.pkg=pkg;this.title=title;this.label=label;this.targetPkg=targetPkg;this.progress=progress;this.max=max;
+            this.indeterminate=indeterminate;this.click=click;this.user=user;this.postTime=postTime;
+        }
+        int percent(){return DownloadStatus.percent(progress,max,indeterminate);}
+        String percentText(){return indeterminate?"下载中":percent()+"%";}
+    }
+    private final LinkedHashMap<String,DownloadTask> downloads=new LinkedHashMap<>();
+    // A downloading notification can briefly drop out of the active list between progress
+    // updates. Removing the island on that single miss makes the native window tear down and
+    // recreate mid-expansion, leaving it stuck at cutout size until another window transition.
+    // Keep the island for a short grace period and cancel the removal if the same key returns.
+    private static final long DOWNLOAD_REMOVE_GRACE_MS=2500L;
+    private final java.util.Map<String,Runnable> pendingDownloadRemovals=new java.util.HashMap<>();
+    // The native island controller needs a quiet gap after deleting an island before it can
+    // build content for the next one; a notify sent in the same burst leaves the new pill with
+    // 0-wide content views (cutout-sized) until a window transition. Never show a download
+    // island until the previous native removal has had time to settle.
+    private static final long NATIVE_SHOW_SETTLE_MS=500L;
+    private Runnable pendingDownloadShow;
+    private String downloadVisibleKey,downloadDismissedKey;
+    private EntryStore.Entry<Intent> downloadEntry;
+    private long downloadSeq;
+    private String downloadStyleApplied="ring";
     private final SharedPreferences.OnSharedPreferenceChangeListener settings=(p,k)->main.post(this::settingsChanged);
     IslandHost(ModuleMain m,SharedPreferences p,ClassLoader cl){module=m;prefs=p;loader=cl;}
     boolean available(){return nativeIsland!=null&&!failed;}
@@ -39,13 +69,14 @@ final class IslandHost {
             if(!"reload".equals(op)&&!"apply".equals(op))return;
             try{
                 String left=i.getStringExtra("left"),right=i.getStringExtra("right");
-                if(i.hasExtra("custom_bg"))prefs.edit().putBoolean("custom_bg",i.getBooleanExtra("custom_bg",false)).apply();
+                android.content.SharedPreferences.Editor editor=prefs.edit();
+                if(i.hasExtra("custom_bg"))editor.putBoolean("custom_bg",i.getBooleanExtra("custom_bg",false));
+                if(i.hasExtra("wide_width"))editor.putInt("wide_width",MessageViews.clampFixedWidth(i.getIntExtra("wide_width",MessageViews.DEFAULT_FIXED_WIDTH)));
                 if(left!=null||right!=null){
-                    android.content.SharedPreferences.Editor editor=prefs.edit();
                     if(left!=null)editor.putString(MessageDisplay.LEFT_PREF,left);
                     if(right!=null)editor.putString(MessageDisplay.RIGHT_PREF,right);
-                    editor.apply();
                 }
+                editor.apply();
                 module.info("Settings "+op+" requested");
                 if(nativeIsland!=null)nativeIsland.refreshAppearance();
                 EntryStore.Entry<Intent> current=store.active();
@@ -135,10 +166,12 @@ final class IslandHost {
         pickupPrefs.edit().remove("code").remove("station").remove("label")
                 .remove("pkg").remove("courier").remove("expire_at").apply();
         module.info("Pickup island cleared");
+        restoreLowPriorityIsland();
     }
     EntryStore.Entry<Intent> entryForId(String id){
         if(id==null)return null;
         String key=id.startsWith(Wire.PREFIX)?id.substring(Wire.PREFIX.length()):id;
+        if(downloadVisibleKey!=null&&downloadEntry!=null&&key.equals(downloadVisibleKey))return downloadEntry;
         if(pickupEntry!=null&&key.equals(pickupKey))return pickupEntry;
         return store.get(key);
     }
@@ -174,6 +207,17 @@ final class IslandHost {
         if(failed)return;
         String key=i.getStringExtra("key");if(key==null||key.length()>1024)return;
         if("remove".equals(i.getStringExtra("op"))){
+            if(downloads.containsKey(key)||key.equals(downloadVisibleKey)||key.equals(downloadDismissedKey)){
+                Runnable old=pendingDownloadRemovals.remove(key);
+                if(old!=null)main.removeCallbacks(old);
+                Runnable removal=new Runnable(){public void run(){
+                    pendingDownloadRemovals.remove(key);
+                    removeDownloadNow(key);
+                }};
+                pendingDownloadRemovals.put(key,removal);
+                main.postDelayed(removal,DOWNLOAD_REMOVE_GRACE_MS);
+                return;
+            }
             EntryStore.Entry<Intent> gone=store.get(key);
             if(store.remove(key))hide();
             // The call notification went away: a ringing call that never reached the audio path
@@ -185,8 +229,22 @@ final class IslandHost {
         if(!prefs.getBoolean("enabled",true))return;
         boolean call=i.getIntExtra("call",0)!=0;
         // A call notification may come from a package outside the message scope: it only feeds the
-        // call island, which has its own switch.
+        // call island, which filters by the same 「选择应用」 list inside CallWatcher.accepted().
         if(!call&&!prefs.getStringSet("scope_packages",Wire.DEFAULTS).contains(pkg))return;
+        if(i.getIntExtra("download",0)!=0){
+            if(prefs.getBoolean("download_island",true))onDownloadPosted(i);
+            return;
+        }
+        // The same notification stopped being an active download (finished, paused or replaced):
+        // drop its progress island before the ordinary completed message is handled.
+        boolean downloadVisible=key.equals(downloadVisibleKey);
+        if(downloads.remove(key)!=null||key.equals(downloadDismissedKey)){
+            if(key.equals(downloadDismissedKey))downloadDismissedKey=null;
+            if(downloadVisible){
+                try{nativeIsland.remove(key);}catch(Throwable t){module.error("Remove finished download island",t);}
+                downloadVisibleKey=null;downloadEntry=null;
+            }
+        }
         EntryStore.Entry<Intent> old=store.get(key);
         EntryStore.Entry<Intent> e=store.post(key,pkg,i.getStringExtra("conversation"),i.getStringExtra("fingerprint"),
                 i.getIntExtra("number",1),i,SystemClock.elapsedRealtime(),call);
@@ -194,17 +252,141 @@ final class IslandHost {
             EntryStore.Entry<Intent> refreshed=store.refresh(key,i);
             if(!call&&store.active()==refreshed)e=refreshed;
         }
+        // Keep the latest contact face in memory even after the chat notification is cleared
+        // (for example when WeChat is opened before an incoming call).
+        if(!call){
+            byte[] portrait=i.getByteArrayExtra(SenderAvatar.EXTRA);
+            if(portrait!=null)calls.rememberAvatar(pkg,i.getStringExtra("title"),i.getStringExtra("body"),
+                    i.getStringExtra("alt"),portrait);
+        }
         // A VoIP call notification is captured only so the call island can read its peer name,
         // portrait and phase; it must not appear as a second message pill or a badge.
         if(call){
             calls.onCallNotice(pkg,i.getStringExtra("title"),i.getStringExtra("body"),
-                    i.getStringExtra("alt"),i.getByteArrayExtra(SenderAvatar.EXTRA));
+                    i.getStringExtra("alt"),i.getByteArrayExtra(SenderAvatar.EXTRA),
+                    i.getIntExtra("call_fullscreen",0)!=0);
             return;
         }
-        if(e==null)return;
+        if(e==null){
+            if(downloadVisible)restoreAfterDownload();
+            return;
+        }
         show(e);
     }
+    private void removeDownloadNow(String key){
+        DownloadTask goneDownload=downloads.remove(key);
+        boolean downloadKey=key.equals(downloadDismissedKey);
+        if(downloadKey)downloadDismissedKey=null;
+        if(key.equals(downloadVisibleKey)){
+            try{nativeIsland.remove(key);}catch(Throwable t){module.error("Remove download island",t);}
+            downloadVisibleKey=null;downloadEntry=null;
+            restoreAfterDownload();
+        }
+    }
+    private void onDownloadPosted(Intent i){
+        String key=i.getStringExtra("key"),pkg=i.getStringExtra("package");
+        if(key==null||key.length()>1024||pkg==null)return;
+        Runnable pendingRemoval=pendingDownloadRemovals.remove(key);
+        if(pendingRemoval!=null)main.removeCallbacks(pendingRemoval);
+        String title=i.getStringExtra("title");if(title==null||title.isEmpty())title=i.getStringExtra("label");
+        if(title==null)title="";
+        String label=i.getStringExtra("label");if(label==null||label.isEmpty())label=pkg;
+        String targetLabel=i.getStringExtra("download_label");if(targetLabel!=null&&!targetLabel.isEmpty())label=targetLabel;
+        String targetPkg=i.getStringExtra("download_pkg");
+        boolean fresh=!downloads.containsKey(key);
+        DownloadTask old=downloads.get(key);
+        DownloadTask task=new DownloadTask(key,pkg,title,label,targetPkg,i.getIntExtra("progress",0),i.getIntExtra("progress_max",0),
+                i.getBooleanExtra("progress_indeterminate",false),i.getParcelableExtra("click"),i.getIntExtra("user",0),i.getLongExtra("postTime",0L));
+        downloads.put(key,task);
+                if(key.equals(downloadDismissedKey))return;
+        if(downloadVisibleKey==null){showDownload(task);return;}
+        if(downloadVisibleKey.equals(key)){
+            // A later progress tick may bring the real filename/target app; rebuild then.
+            if(old==null||!java.util.Objects.equals(old.label,task.label)||!java.util.Objects.equals(old.targetPkg,task.targetPkg))showDownload(task);
+            else nativeIsland.updateDownloadProgress(task.percent(),task.indeterminate);
+            return;
+        }
+        // A second download starting takes over; mere progress ticks of a background download
+        // must not make two simultaneous transfers fight over the island.
+        if(fresh)showDownload(task);
+    }
+    private void showDownload(DownloadTask task){
+                try{
+            if(visibleKey!=null){try{nativeIsland.remove(visibleKey);}catch(Throwable t){module.error("Remove message for download",t);}visibleKey=null;}
+            ++alarmVersion;
+            Intent payload=new Intent();
+            payload.putExtra("title",task.title).putExtra("body",task.title).putExtra("label",task.label)
+                    .putExtra("download",1).putExtra("progress",task.progress).putExtra("progress_max",task.max)
+                    .putExtra("progress_indeterminate",task.indeterminate).putExtra("postTime",task.postTime)
+                    .putExtra("user",task.user);
+            if(task.targetPkg!=null&&!task.targetPkg.isEmpty())payload.putExtra("download_pkg",task.targetPkg);
+            if(task.click!=null)payload.putExtra("click",task.click);
+            long generation=++downloadSeq;
+            EntryStore.Entry<Intent> entry=new EntryStore.Entry<>(task.key,task.pkg,"download:"+task.key,
+                    "download:"+generation,0,payload,generation,SystemClock.elapsedRealtime(),false);
+            downloadVisibleKey=task.key;downloadEntry=entry;
+            downloadStyleApplied=prefs.getString("download_style","ring");
+            if(pendingDownloadShow!=null){main.removeCallbacks(pendingDownloadShow);pendingDownloadShow=null;}
+            long wait=nativeIsland==null?0L:Math.max(0L,NATIVE_SHOW_SETTLE_MS-nativeIsland.quietSinceRemove());
+            Runnable show=()->{
+                pendingDownloadShow=null;
+                if(downloadEntry!=entry||!task.key.equals(downloadVisibleKey))return;
+                try{
+                    DownloadTask latest=downloads.get(task.key);
+                    if(latest!=null){
+                        entry.payload.putExtra("progress",latest.progress).putExtra("progress_max",latest.max)
+                                .putExtra("progress_indeterminate",latest.indeterminate);
+                    }
+                    nativeIsland.show(entry,0);
+                }catch(Throwable t){module.error("Show download island",t);}
+            };
+            if(wait>0L){pendingDownloadShow=show;main.postDelayed(show,wait);}
+            else show.run();
+            module.info("Download island pkg="+task.pkg+" progress="+task.percentText()+" title=\""+task.title+"\" wait="+wait);
+        }catch(Throwable t){module.error("Show download island",t);}
+    }
+    /** Download ended/removed: show the next active download, else return to the paused message. */
+    private void restoreAfterDownload(){
+        downloadVisibleKey=null;downloadEntry=null;
+        if(!downloads.isEmpty()){
+            DownloadTask next=null;
+            for(DownloadTask task:downloads.values())next=task;
+            if(next!=null&&!next.key.equals(downloadDismissedKey)){showDownload(next);return;}
+        }
+        EntryStore.Entry<Intent> active=store.active();
+        if(active!=null){try{show(active);}catch(Throwable t){fail(t);}return;}
+        // No transient message is waiting: bring the persistent call/pickup island back from
+        // the side ball into the main capsule (charging restores itself through its own hook).
+        restoreLowPriorityIsland();
+    }
+    /** Called after a persistent low-priority island (call/pickup) is removed. */
+    void onLowPriorityIslandRemoved(String key){restoreLowPriorityIsland();}
+    /**
+     * Transient download/message islands always outrank persistent call, pickup and charging
+     * islands. Once no transient island owns the main slot, put the remaining persistent module
+     * island back where it was: keep a low island that is already main untouched, otherwise
+     * re-assert call first and pickup second (the native rank is call/pickup 3, charging 9).
+     */
+    private void restoreLowPriorityIsland(){
+        if(failed||nativeIsland==null||!prefs.getBoolean("enabled",true))return;
+        if(downloadVisibleKey!=null||visibleKey!=null)return;
+        try{
+            String main=nativeIsland.mainIslandKey();
+            if(("call".equals(main)&&nativeIsland.callIslandActive())
+                    ||(pickupKey!=null&&pickupKey.equals(main)))return;
+            if(nativeIsland.callIslandActive()){nativeIsland.restoreCallIsland();return;}
+            if(pickupEntry!=null&&pickupKey!=null)nativeIsland.show(pickupEntry,0);
+        }catch(Throwable t){module.error("Restore lower-priority island",t);}
+    }
+    void launchDownload(EntryStore.Entry<Intent> e){
+        android.app.PendingIntent pi=e.payload.getParcelableExtra("click");
+        if(pi==null){android.widget.Toast.makeText(context,"此下载通知没有可打开的入口",android.widget.Toast.LENGTH_SHORT).show();return;}
+        try{nativeIsland.launch(pi,false);}
+        catch(Throwable t){module.error("Open download notification",t);}
+    }
     private void show(EntryStore.Entry<Intent> e)throws Exception{
+        // A live download owns the island; arriving messages wait in the store and appear after it.
+        if(downloadVisibleKey!=null){++alarmVersion;return;}
         if(visibleKey!=null&&!visibleKey.equals(e.key))nativeIsland.remove(visibleKey);
         nativeIsland.show(e,store.unread(e.pkg));visibleKey=e.key;schedule(e);
     }
@@ -245,25 +427,57 @@ final class IslandHost {
     private void settingsChanged(){
         if(failed)return;
         if(nativeIsland!=null)nativeIsland.refreshAppearance();
-        if(!prefs.getBoolean("enabled",true)){store.clear();hide();clearPickup();return;}
+        if(!prefs.getBoolean("enabled",true)){downloads.clear();downloadVisibleKey=null;downloadDismissedKey=null;store.clear();hide();clearPickup();return;}
         if(!prefs.getBoolean("pickup_code",true))clearPickup();
-        store.filter(prefs.getStringSet("scope_packages",Wire.DEFAULTS));
+        Set<String> scope=prefs.getStringSet("scope_packages",Wire.DEFAULTS);
+        boolean downloadOff=!prefs.getBoolean("download_island",true);
+        boolean removedDownload=downloadOff;
+        if(downloadOff){downloads.clear();downloadDismissedKey=null;}
+        else{
+            Iterator<Map.Entry<String,DownloadTask>> iterator=downloads.entrySet().iterator();
+            while(iterator.hasNext()){
+                DownloadTask task=iterator.next().getValue();
+                if(scope.contains(task.pkg))continue;
+                iterator.remove();
+                if(task.key.equals(downloadDismissedKey))downloadDismissedKey=null;
+                if(task.key.equals(downloadVisibleKey))removedDownload=true;
+            }
+        }
+        if(removedDownload&&downloadVisibleKey!=null){
+            try{nativeIsland.remove(downloadVisibleKey);}catch(Throwable t){module.error("Remove download after settings change",t);}
+            downloadVisibleKey=null;downloadEntry=null;
+        }
+        store.filter(scope);
+        String styleNow=prefs.getString("download_style","ring");
+        if(downloadVisibleKey!=null&&!styleNow.equals(downloadStyleApplied)){
+            DownloadTask current=downloads.get(downloadVisibleKey);
+            if(current!=null){
+                try{nativeIsland.remove(downloadVisibleKey);}catch(Throwable t){module.error("Refresh download island",t);}
+                downloadVisibleKey=null;downloadEntry=null;
+                showDownload(current);return;
+            }
+        }
+        if(downloadVisibleKey==null&&!downloads.isEmpty()){
+            DownloadTask next=null;for(DownloadTask task:downloads.values())next=task;
+            if(next!=null&&!next.key.equals(downloadDismissedKey)){showDownload(next);return;}
+        }
         EntryStore.Entry<Intent> e=store.active();
         if(e==null)hide();else try{show(e);}catch(Throwable t){fail(t);}
     }
     void hide(){
         ++alarmVersion;
+        if(downloadVisibleKey!=null){
+            try{nativeIsland.remove(downloadVisibleKey);}catch(Throwable t){module.error("Remove download island",t);}
+            downloadVisibleKey=null;downloadEntry=null;
+        }
         if(nativeIsland!=null){
             try{nativeIsland.resetCardMotion();}catch(Throwable t){module.error("Reset card motion",t);}
             try{nativeIsland.clearCapsuleBackgrounds();}catch(Throwable t){module.error("Clear capsule",t);}
         }
-        boolean removedMessage=visibleKey!=null;
         if(visibleKey!=null){try{nativeIsland.remove(visibleKey);}catch(Throwable t){module.error("Remove island",t);}visibleKey=null;}
-        if(removedMessage&&pickupEntry!=null&&pickupKey!=null){
-            // The message was the main island while the pinned pickup sat on the left.
-            // Re-assert the pickup so it returns to the main slot instead of staying hidden.
-            try{nativeIsland.show(pickupEntry,0);}catch(Throwable t){module.error("Restore pickup",t);}
-        }
+        // The transient island that owned the main slot is gone: return call/pickup to the
+        // main capsule (or leave whichever low-priority island is already there untouched).
+        restoreLowPriorityIsland();
     }
     /**
      * A tap on the call pill should land on the app's live call page, including when the call
@@ -378,13 +592,18 @@ final class IslandHost {
     void dismiss(String key){store.dismissConversation(key);hide();}
     void swipedAway(EntryStore.Entry<Intent> entry){
         if(entry!=null&&PickupCodes.isPickupKey(entry.key)){clearPickup();return;}
+        if(entry!=null&&downloadVisibleKey!=null&&downloadVisibleKey.equals(entry.key)){
+            // Swiping the progress pill away hides it until the notification changes/disappears.
+            downloadDismissedKey=entry.key;downloadVisibleKey=null;downloadEntry=null;
+            restoreAfterDownload();
+            module.info("Download island dismissed by native swipe");
+            return;
+        }
         // Native controller owns the dismissal animation. Only expire this generation;
         // keep fingerprints and unread counts, and never cancel the notification.
         if(entry!=null&&Objects.equals(visibleKey,entry.key)&&store.expire(entry.key,entry.generation)){
             ++alarmVersion;visibleKey=null;
-            if(pickupEntry!=null&&pickupKey!=null){
-                try{nativeIsland.show(pickupEntry,0);}catch(Throwable t){module.error("Restore pickup after swipe",t);}
-            }
+            restoreLowPriorityIsland();
             module.info("Island dismissed by native swipe");
         }
     }

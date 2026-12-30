@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.63"
+private const val VERSION = "v4.68"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -892,6 +892,9 @@ private fun NotifyDetail(colors: CouiPageColors, ready: Boolean, onOpenApps: () 
     var rightDisplay by remember { mutableStateOf(NotifySettings.rightDisplay()) }
     var showCount by remember { mutableStateOf(NotifySettings.showCount()) }
     var wide by remember { mutableStateOf(NotifySettings.wide()) }
+    var wideWidth by remember { mutableFloatStateOf(NotifySettings.wideWidth().toFloat()) }
+    var downloadIsland by remember { mutableStateOf(NotifySettings.downloadIsland()) }
+    var downloadStyle by remember { mutableStateOf(NotifySettings.downloadStyle()) }
     var customBg by remember { mutableStateOf(NotifySettings.customBg()) }
     var callIsland by remember { mutableStateOf(NotifySettings.callIsland()) }
     var callAvatar by remember { mutableStateOf(NotifySettings.callContactAvatar()) }
@@ -953,6 +956,42 @@ private fun NotifyDetail(colors: CouiPageColors, ready: Boolean, onOpenApps: () 
         SwitchRow("固定原子岛长度", "使用固定的胶囊尺寸，关闭后按内容自动适应；超出可用宽度的文字滚动显示", wide, ready) { v ->
             NotifySettings.setWide(v)
             wide = v
+        }
+        if (wide) {
+            Divider()
+            SliderBlock(
+                title = "原子岛宽度",
+                summary = "固定胶囊宽度 38%–60%（最低对齐官方音乐岛，最高 60%）；双岛整体共用该上限",
+                valueText = "${Math.round(wideWidth / 1260f * 100f)}%",
+                pos = wideWidth,
+                range = 476f..756f,
+                steps = 69,
+                enabled = ready && wide,
+                onChange = { wideWidth = it },
+                onFinish = { NotifySettings.setWideWidth(wideWidth.roundToInt()) },
+                onReset = { wideWidth = 476f; NotifySettings.setWideWidth(476) },
+            )
+        }
+    }
+
+    Group(title = "下载岛", colors = colors) {
+        SwitchRow("下载岛", "选中应用正在下载时，在原子岛显示下载进度；下载期间普通消息暂缓，结束后恢复", downloadIsland, ready) { v ->
+            NotifySettings.setDownloadIsland(v)
+            downloadIsland = v
+        }
+        Divider()
+        PickerRow(
+            title = "显示样式",
+            summary = "右侧只显示圆环进度，或只显示百分比进度",
+            valueText = if (downloadStyle == "percent") "只显示百分比" else "只显示圆环",
+            items = listOf(
+                CouiMenuItem(value = "ring", text = "只显示圆环", selected = downloadStyle != "percent"),
+                CouiMenuItem(value = "percent", text = "只显示百分比", selected = downloadStyle == "percent"),
+            ),
+            enabled = ready && downloadIsland,
+        ) { v ->
+            NotifySettings.setDownloadStyle(v)
+            downloadStyle = v
         }
     }
 
