@@ -31,6 +31,8 @@ public final class LyricRenderer {
     private static final float ROW_HEIGHT_FACTOR = 1.34f;
     /** 左侧留白，参考录屏约 9% 屏宽。 */
     private static final float LEFT_MARGIN_DP = 34f;
+    /** 居中模式左右留白小一些，给长句更多空间，尽量按设置字号保持一句一行（不整首缩小字号）。 */
+    private static final float CENTER_MARGIN_DP = 20f;
     /** 歌词视口底部：为 OriginOS 锁屏底部音乐卡片留出空间。 */
     private static final float BOTTOM_PCT = 0.64f;
     /** 当前行槽位上方允许旧当前行淡出的高度（行高倍数）。 */
@@ -50,8 +52,6 @@ public final class LyricRenderer {
     private static final float[] NEXT_ALPHA = {0.62f, 0.49f, 0.39f, 0.30f, 0.23f, 0.17f, 0.125f, 0.09f, 0.06f, 0.04f};
     /** 底部淡出时的最大模糊（dp）；只有进入视口底部渐隐区的行才会用到。 */
     private static final float BOTTOM_BLUR_DP = 6.2f;
-    /** 居中模式为保证「一句一行」最多自动缩到原字号的 62%（和 QQ 音乐居中歌词类似）。 */
-    private static final float MIN_CENTER_SCALE = 0.62f;
 
     /** 换行弹簧：欠阻尼，尾部约 8% 过冲后缓慢回落。 */
     private static final float SPRING_OMEGA_BOUNCE = 9.5f;
@@ -59,6 +59,9 @@ public final class LyricRenderer {
     /** 关闭弹跳动画：接近临界阻尼，快速平滑无过冲。 */
     private static final float SPRING_OMEGA_SMOOTH = 12.0f;
     private static final float SPRING_ZETA_SMOOTH = 0.95f;
+
+    private static final String TAG = "MusicLockLyric";
+    private static boolean buildLogged;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.DITHER_FLAG);
 
@@ -107,29 +110,16 @@ public final class LyricRenderer {
         float dt = lastFrameMs <= 0L ? 0f : Math.min(0.25f, (now - lastFrameMs) / 1000f);
         lastFrameMs = now;
 
+        float marginDp = style.center ? CENTER_MARGIN_DP : LEFT_MARGIN_DP;
         float baseSize = Math.max(10f, style.sizeSp) * scaledDensity;
-        float maxW = Math.max(80f * density, w - 2f * LEFT_MARGIN_DP * density);
+        float maxW = Math.max(80f * density, w - 2f * marginDp * density);
         boolean rebuild = layout == null || layoutDoc != doc
                 || Math.abs(layoutSizePx - baseSize) > 0.01f || Math.abs(layoutMaxW - maxW) > 0.5f
                 || layoutCenter != style.center;
         if (rebuild) {
-            float effective = baseSize;
-            if (style.center) {
-                // QQ 音乐式居中：先尽量把整句放成一行，放不下就整首统一缩小字号（像 QQ 音乐那样所有行同字号、
-                // 一句一行居中），而不是折出「厌旧」「沉默」这种短尾巴；缩到 62% 仍放不下才走折行兜底。
-                for (int iter = 0; iter < 12; iter++) {
-                    DocLayout test = buildLayout(doc, effective, maxW, true);
-                    boolean wrapped = false;
-                    for (LineLayout tll : test.lines) {
-                        if (tll.rows.size() > 1) { wrapped = true; break; }
-                    }
-                    if (!wrapped) break;
-                    float next = effective * 0.94f;
-                    if (next < baseSize * MIN_CENTER_SCALE) break;
-                    effective = next;
-                }
-            }
-            layout = buildLayout(doc, effective, maxW, style.center);
+            // 不再整首自动缩小字号：默认字号 24sp 就按 24sp 画；居中模式改用更小的左右留白（20dp）
+            // 尽量让整句放一行；真放不下的超长句才折行（整句居中 + 续行左对齐 + 避免单字尾巴）。
+            layout = buildLayout(doc, baseSize, maxW, style.center);
             layoutDoc = doc;
             layoutSizePx = baseSize;
             layoutMaxW = maxW;
@@ -138,6 +128,12 @@ public final class LyricRenderer {
             animating = false;
             scrollVel = 0f;
             lastPosMs = -1L;
+            if (!buildLogged) {
+                buildLogged = true;
+                MllLog.i(TAG, "renderer build code=v4.62 layoutSizePx=" + Math.round(baseSize)
+                        + " center=" + style.center + " marginDp=" + marginDp
+                        + " maxW=" + Math.round(maxW) + " lineBlur=off bottomBlur=" + BOTTOM_BLUR_DP);
+            }
         }
 
         int activeIdx = doc.activeIndex(posMs);
@@ -213,7 +209,7 @@ public final class LyricRenderer {
         float anchorY = h * topPct / 100f;
         float bottomY = h * BOTTOM_PCT;
         if (bottomY < anchorY + layout.rowH * 1.2f) bottomY = h * 0.9f;
-        float left = LEFT_MARGIN_DP * density;
+        float left = marginDp * density;
         float clipTop = Math.max(0f, anchorY - layout.rowH * TOP_CLIP_ABOVE_ROWS);
         float rowH = layout.rowH;
 

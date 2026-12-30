@@ -136,7 +136,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     // ---------- 音乐锁屏 ----------
     e("音乐锁屏歌词", "锁屏大封面全屏显示专辑模糊背景与 Apple Music 风格逐字歌词", SearchTarget.MusicLock, "music_lock_lyric enabled 锁屏 音乐 歌词 全屏 模糊 封面"),
     e("全屏专辑封面模糊", "锁屏大封面全屏时用整屏专辑封面模糊背景，可调强度与压暗", SearchTarget.MusicLock, "music_lock_lyric blur_bg bg_strength bg_dim 模糊 强度 压暗 封面"),
-    e("歌词居中", "每行歌词水平居中；长句自动统一缩小字号保持一句一行（QQ 音乐风格）；关闭保持左对齐", SearchTarget.MusicLock, "music_lock_lyric center 居中 歌词 歌曲"),
+    e("歌词居中", "每行歌词水平居中；居中时左右留白更小，长句尽量保持一句；关闭保持左对齐", SearchTarget.MusicLock, "music_lock_lyric center 居中 歌词 歌曲"),
     e("逐字歌词", "当前行按字 / 词时间戳逐字淡入纯白，关闭后整行一起淡白", SearchTarget.MusicLock, "music_lock_lyric word_by_word 逐字 歌词"),
     e("弹跳动画", "换行时整列歌词弹簧上滑，带约 6% 过冲；关闭为平滑滚动", SearchTarget.MusicLock, "music_lock_lyric bounce 弹跳 动画 弹簧"),
     e("联网获取逐字歌词", "从 AMLL / LRCLIB / 网易云匹配逐字歌词，内置歌词为空时使用", SearchTarget.MusicLock, "music_lock_lyric online 联网 在线 歌词 AMLL LRCLIB 网易云"),

@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.61"
+private const val VERSION = "v4.62"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2187,7 +2187,7 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         SwitchRow(
             "歌词居中",
-            "每行歌词水平居中；长句自动统一缩小字号保持一句一行（QQ 音乐风格），仍放不下才折行；关闭保持左对齐",
+            "每行歌词水平居中；居中时左右留白更小，长句尽量保持一句；仍放不下才折行；关闭保持左对齐",
             center,
             ready && enabled && showLyric,
         ) { v ->
