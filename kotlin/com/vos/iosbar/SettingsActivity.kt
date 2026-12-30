@@ -155,10 +155,78 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.80"
+private const val VERSION = "v4.81"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
+
+private data class UpdateInfo(val version: String, val url: String, val notes: String)
+
+/** 软件内更新提示：读取 GitHub 最新 Release，比较版本后提示并跳转 APK 直链。 */
+private object UpdateCenter {
+    var info by mutableStateOf<UpdateInfo?>(null)
+    private var lastCheck = 0L
+    private var checking = false
+
+    fun check(ctx: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (checking || now - lastCheck < 6L * 3600L * 1000L)) return
+        checking = true
+        lastCheck = now
+        Thread({
+            try {
+                val c = java.net.URL("https://api.github.com/repos/Seemly-Shoe/vos/releases/latest").openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 7000
+                c.readTimeout = 9000
+                c.setRequestProperty("Accept", "application/vnd.github+json")
+                c.setRequestProperty("User-Agent", "Vos-Android")
+                val code = c.responseCode
+                val body = if (code in 200..299) c.inputStream.bufferedReader().use { it.readText() } else ""
+                c.disconnect()
+                if (body.isEmpty()) return@Thread
+                val o = org.json.JSONObject(body)
+                val tag = o.optString("tag_name", "").trim()
+                if (tag.isEmpty() || !newer(tag, VERSION)) return@Thread
+                var url = ""
+                val assets = o.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optString("name", "")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            url = a.optString("browser_download_url", "")
+                            if (url.isNotEmpty()) break
+                        }
+                    }
+                }
+                if (url.isEmpty()) url = "https://github.com/Seemly-Shoe/vos/releases/download/$tag/Vos-$tag.apk"
+                val notes = o.optString("body", "").replace("\r", "").trim().take(900)
+                info = UpdateInfo(tag, url, notes)
+            } catch (t: Throwable) {
+                // 网络不可用/接口限流时静默，不打扰使用
+            } finally {
+                checking = false
+            }
+        }, "VosUpdateCheck").start()
+    }
+
+    private fun newer(tag: String, current: String): Boolean {
+        val a = tag.trim().removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val b = current.trim().removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
+    fun openDownload(ctx: Context, url: String) {
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (ignored: Throwable) {
+        }
+    }
+}
 
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -168,6 +236,7 @@ class SettingsActivity : ComponentActivity() {
         // 界面首帧就会读通知岛的设置（主页的开关状态），必须在 setContent 之前初始化，
         // 否则 NotifySettings.prefs() 还是 null，直接空指针崩。
         NotifySettings.init(this)
+        UpdateCenter.check(this)
         setContent {
             CouiTheme(darkTheme = isSystemInDarkTheme()) {
                 ProvideCouiMenuBackdrop { source ->
@@ -566,6 +635,27 @@ private fun Shell() {
         title = shown?.first ?: "",
         message = shown?.second ?: "",
         confirmAction = CouiDialogAction(text = "知道了", onClick = { result = null }),
+        material = material,
+        backdrop = backdrop,
+    )
+
+    val updateInfo = UpdateCenter.info
+    Dialog(
+        visible = updateInfo != null,
+        onDismissRequest = { UpdateCenter.info = null },
+        placement = CouiDialogPlacement.Center,
+        title = "发现新版本 ${updateInfo?.version ?: ""}",
+        message = (updateInfo?.notes?.takeIf { it.isNotEmpty() } ?: "有新版本可用。") + "\n\n点击「立即下载」会打开 APK 直链下载。",
+        confirmAction = CouiDialogAction(
+            text = "立即下载",
+            onClick = {
+                val u = updateInfo?.url
+                UpdateCenter.info = null
+                if (!u.isNullOrEmpty()) UpdateCenter.openDownload(context, u)
+            },
+            style = CouiDialogActionStyle.Primary,
+        ),
+        dismissAction = CouiDialogAction(text = "稍后", onClick = { UpdateCenter.info = null }),
         material = material,
         backdrop = backdrop,
     )
@@ -3952,6 +4042,12 @@ private fun SettingsPage(
         InfoRow("Android 版本", "${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
         Divider()
         InfoRow("设备型号", Build.MODEL)
+        Divider()
+        LinkRow(
+            title = "检查更新",
+            summary = "读取 GitHub 最新版本；有新版本时提示并打开 APK 直链",
+            onClick = { UpdateCenter.check(context, true) },
+        )
         Divider()
         LinkRow(title = "开发者", summary = DEVELOPER, onClick = onOpenProfile)
         Divider()
