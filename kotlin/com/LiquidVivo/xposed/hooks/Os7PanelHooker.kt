@@ -29,7 +29,19 @@ object Os7PanelHooker : AppHooker {
         runCatching {
             Os7PanelGlass.install(module, param.defaultClassLoader, param.packageName) { null }
         }.onSuccess {
-            module.logE("Os7Panel", "install done pkg=${param.packageName} state=${Os7PanelGlass.installedState()}")
+            val p = module.hookedPrefs
+            module.logE("Os7Panel", "install done pkg=${param.packageName} state=${Os7PanelGlass.installedState()}"
+                    + " vals=" + listOf(
+                "bg" to "os7_panel_glass_background",
+                "blur" to "os7_panel_glass_blur",
+                "refr" to "os7_panel_glass_refraction",
+                "range" to "os7_panel_glass_refraction_range",
+                "light" to "os7_panel_glass_light",
+                "lw" to "os7_panel_glass_light_width",
+                "tint" to "os7_panel_glass_control_background_tint",
+            ).joinToString(",") { (n, k) ->
+                n + "=" + p.getInt(k, Os7PanelGlass.defaultPercent(k))
+            })
         }.onFailure {
             module.logE("Os7PanelGlass", "install failed pkg=${param.packageName}: $it")
         }

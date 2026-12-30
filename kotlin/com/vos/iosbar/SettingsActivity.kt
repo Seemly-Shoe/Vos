@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.64"
+private const val VERSION = "v4.65"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2337,14 +2337,14 @@ private fun lvPut(key: String, value: Any) {
 private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
     var on by remember(ready) { mutableStateOf(lvReadBool(LV_ENABLED, true)) }
     var background by remember(ready) { mutableFloatStateOf(lvReadInt(LV_BACKGROUND, 100).toFloat()) }
-    var blur by remember(ready) { mutableFloatStateOf(lvReadInt(LV_BLUR, 100).toFloat()) }
-    var refraction by remember(ready) { mutableFloatStateOf(lvReadInt(LV_REFRACTION, 100).toFloat()) }
-    var range by remember(ready) { mutableFloatStateOf(lvReadInt(LV_RANGE, 100).toFloat()) }
-    var light by remember(ready) { mutableFloatStateOf(lvReadInt(LV_LIGHT, 100).toFloat()) }
-    var lightWidth by remember(ready) { mutableFloatStateOf(lvReadInt(LV_LIGHT_WIDTH, 100).toFloat()) }
+    var blur by remember(ready) { mutableFloatStateOf(lvReadInt(LV_BLUR, 150).toFloat()) }
+    var refraction by remember(ready) { mutableFloatStateOf(lvReadInt(LV_REFRACTION, 150).toFloat()) }
+    var range by remember(ready) { mutableFloatStateOf(lvReadInt(LV_RANGE, 130).toFloat()) }
+    var light by remember(ready) { mutableFloatStateOf(lvReadInt(LV_LIGHT, 150).toFloat()) }
+    var lightWidth by remember(ready) { mutableFloatStateOf(lvReadInt(LV_LIGHT_WIDTH, 150).toFloat()) }
     var controlTint by remember(ready) { mutableFloatStateOf(lvReadInt(LV_CONTROL_TINT, 100).toFloat()) }
-    var volumeBlur by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_BLUR, 100).toFloat()) }
-    var volumeRefraction by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_REFRACTION, 100).toFloat()) }
+    var volumeBlur by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_BLUR, 140).toFloat()) }
+    var volumeRefraction by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_REFRACTION, 140).toFloat()) }
 
     Group(colors = colors) {
         SwitchRow(
@@ -2361,7 +2361,7 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
     Group(title = "面板材质", colors = colors) {
         SliderBlock(
             title = "背景强度",
-            summary = "面板底色强度；100% 为原生基准，0–500%",
+            summary = "面板底色强度；100% 为原生基准（默认 100%）",
             valueText = "${background.roundToInt()}%",
             pos = background,
             range = 0f..500f,
@@ -2374,7 +2374,7 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         SliderBlock(
             title = "模糊",
-            summary = "面板背景模糊半径；100% 为原生基准，0–300%",
+            summary = "面板背景模糊半径；100% 为原生基准，默认 150%",
             valueText = "${blur.roundToInt()}%",
             pos = blur,
             range = 0f..300f,
@@ -2382,12 +2382,12 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
             enabled = ready && on,
             onChange = { blur = it },
             onFinish = { lvPut(LV_BLUR, blur.roundToInt()) },
-            onReset = { blur = 100f; lvPut(LV_BLUR, 100) },
+            onReset = { blur = 150f; lvPut(LV_BLUR, 150) },
         )
         Divider()
         SliderBlock(
             title = "折射强度",
-            summary = "液态玻璃透镜折射；100% 为原生基准，0–300%",
+            summary = "液态玻璃透镜折射；100% 为原生基准，默认 150%",
             valueText = "${refraction.roundToInt()}%",
             pos = refraction,
             range = 0f..300f,
@@ -2395,12 +2395,12 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
             enabled = ready && on,
             onChange = { refraction = it },
             onFinish = { lvPut(LV_REFRACTION, refraction.roundToInt()) },
-            onReset = { refraction = 100f; lvPut(LV_REFRACTION, 100) },
+            onReset = { refraction = 150f; lvPut(LV_REFRACTION, 150) },
         )
         Divider()
         SliderBlock(
             title = "折射范围",
-            summary = "折射作用的边缘范围；100% 为原生基准，0–300%",
+            summary = "折射作用的边缘范围；100% 为原生基准，默认 130%",
             valueText = "${range.roundToInt()}%",
             pos = range,
             range = 0f..300f,
@@ -2408,12 +2408,12 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
             enabled = ready && on,
             onChange = { range = it },
             onFinish = { lvPut(LV_RANGE, range.roundToInt()) },
-            onReset = { range = 100f; lvPut(LV_RANGE, 100) },
+            onReset = { range = 130f; lvPut(LV_RANGE, 130) },
         )
         Divider()
         SliderBlock(
             title = "边缘高光",
-            summary = "玻璃边缘高光强度；100% 为原生基准，0–300%",
+            summary = "玻璃边缘高光强度；100% 为原生基准，默认 150%",
             valueText = "${light.roundToInt()}%",
             pos = light,
             range = 0f..300f,
@@ -2421,12 +2421,12 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
             enabled = ready && on,
             onChange = { light = it },
             onFinish = { lvPut(LV_LIGHT, light.roundToInt()) },
-            onReset = { light = 100f; lvPut(LV_LIGHT, 100) },
+            onReset = { light = 150f; lvPut(LV_LIGHT, 150) },
         )
         Divider()
         SliderBlock(
             title = "高光宽度",
-            summary = "玻璃边缘高光宽度；100% 为原生基准，0–300%",
+            summary = "玻璃边缘高光宽度；100% 为原生基准，默认 150%",
             valueText = "${lightWidth.roundToInt()}%",
             pos = lightWidth,
             range = 0f..300f,
@@ -2434,12 +2434,12 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
             enabled = ready && on,
             onChange = { lightWidth = it },
             onFinish = { lvPut(LV_LIGHT_WIDTH, lightWidth.roundToInt()) },
-            onReset = { lightWidth = 100f; lvPut(LV_LIGHT_WIDTH, 100) },
+            onReset = { lightWidth = 150f; lvPut(LV_LIGHT_WIDTH, 150) },
         )
         Divider()
         SliderBlock(
             title = "控制中心背景色调",
-            summary = "控制中心背景底色叠加强度；0–100%",
+            summary = "控制中心背景底色叠加强度；0–100%，默认 100%",
             valueText = "${controlTint.roundToInt()}%",
             pos = controlTint,
             range = 0f..100f,
@@ -2454,7 +2454,7 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
     Group(title = "音量面板", colors = colors) {
         SliderBlock(
             title = "音量玻璃模糊",
-            summary = "音量面板背景模糊；100% 为原生基准，0–300%",
+            summary = "音量面板背景模糊；100% 为原生基准，默认 140%",
             valueText = "${volumeBlur.roundToInt()}%",
             pos = volumeBlur,
             range = 0f..300f,
@@ -2462,12 +2462,12 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
             enabled = ready && on,
             onChange = { volumeBlur = it },
             onFinish = { lvPut(LV_VOLUME_BLUR, volumeBlur.roundToInt()) },
-            onReset = { volumeBlur = 100f; lvPut(LV_VOLUME_BLUR, 100) },
+            onReset = { volumeBlur = 140f; lvPut(LV_VOLUME_BLUR, 140) },
         )
         Divider()
         SliderBlock(
             title = "音量玻璃折射",
-            summary = "音量面板折射强度；100% 为原生基准，0–300%",
+            summary = "音量面板折射强度；100% 为原生基准，默认 140%",
             valueText = "${volumeRefraction.roundToInt()}%",
             pos = volumeRefraction,
             range = 0f..300f,
@@ -2475,12 +2475,12 @@ private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
             enabled = ready && on,
             onChange = { volumeRefraction = it },
             onFinish = { lvPut(LV_VOLUME_REFRACTION, volumeRefraction.roundToInt()) },
-            onReset = { volumeRefraction = 100f; lvPut(LV_VOLUME_REFRACTION, 100) },
+            onReset = { volumeRefraction = 140f; lvPut(LV_VOLUME_REFRACTION, 140) },
         )
     }
 
     Footer(
-        text = "修改滑杆约 1 秒内实时生效；总开关和首次安装需重启系统界面，并确保 vivo 系统界面插件进程已加载。命中日志以 LV 开头写入 island-diag.log。",
+        text = "默认参数是一组可见的玻璃强度（模糊/折射/高光 150%、范围 130%），调到 100% 即系统原生外观；滑杆约 1 秒内实时生效。总开关和首次安装需重启系统界面，并确保 vivo 系统界面插件进程已加载。命中日志以 LV 开头写入 island-diag.log。",
         color = colors.summary,
     )
 }

@@ -36,6 +36,21 @@ internal object Os7PanelGlass {
     const val KEY_VOLUME_BLUR = "os7_volume_glass_blur_percent"
     const val KEY_VOLUME_REFRACTION = "os7_volume_glass_refraction_percent"
 
+    /**
+     * 未写偏好时的默认值：100 = 系统原生材质。Vos 默认给一组可见的玻璃参数（可调回 100 恢复原生外观），
+     * 避免装好后全是 100%、看起来“没有效果”。
+     */
+    fun defaultPercent(key: String): Int = when (key) {
+        KEY_BLUR -> 150
+        KEY_REFRACTION -> 150
+        KEY_REFRACTION_RANGE -> 130
+        KEY_LIGHT -> 150
+        KEY_LIGHT_WIDTH -> 150
+        KEY_VOLUME_BLUR -> 140
+        KEY_VOLUME_REFRACTION -> 140
+        else -> 100
+    }
+
     fun settingRange(key: String): IntRange? = when (key) {
         KEY_BACKGROUND -> 0..500
         KEY_CONTROL_BACKGROUND_TINT -> 0..100
@@ -223,8 +238,8 @@ internal object Os7PanelGlass {
             return pending
         }
         fun percent(key: String) = value(key, runCatching {
-            prefs.getInt(key, 100)
-        }.getOrDefault(100).coerceIn(checkNotNull(settingRange(key)))) / 100f
+            prefs.getInt(key, defaultPercent(key))
+        }.getOrDefault(defaultPercent(key)).coerceIn(checkNotNull(settingRange(key)))) / 100f
         val next = Factors(
             percent(KEY_BACKGROUND), percent(KEY_BLUR),
             percent(KEY_REFRACTION), percent(KEY_REFRACTION_RANGE),
