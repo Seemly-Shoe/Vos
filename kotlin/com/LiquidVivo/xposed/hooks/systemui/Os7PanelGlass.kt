@@ -183,6 +183,9 @@ internal object Os7PanelGlass {
     private val presetHits = AtomicLong()
     @Volatile private var factors = Factors()
     @Volatile private var installed = "not-installed"
+
+    /** 供 Vos 桥接层在 install 后写诊断日志（是否命中卡片入口 / 开关关闭 / 无兼容入口）。 */
+    fun installedState(): String = installed
     @Volatile private var component = "not-read"
     @Volatile private var recentsComponent = "not-read"
     @Volatile private var lastBackground = "not-hit"
