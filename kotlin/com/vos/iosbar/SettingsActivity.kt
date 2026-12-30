@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.70"
+private const val VERSION = "v4.71"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -2161,9 +2161,18 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     }
     var showLyric by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_SHOW_LYRIC], Keys.D_SHOW_LYRIC)) }
     var wordByWord by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_WORD_BY_WORD], Keys.D_WORD_BY_WORD)) }
-    var center by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_CENTER], Keys.D_CENTER)) }
-    var lyricBlur by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_LYRIC_BLUR], Keys.D_LYRIC_BLUR)) }
-    var bounce by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_BOUNCE], Keys.D_BOUNCE)) }
+    var center by remember(ready) {
+        mutableStateOf(Keys.parseBool(prefs[Keys.K_ALIGN_CENTER] ?: prefs[Keys.K_CENTER], Keys.D_CENTER))
+    }
+    var lyricBlur by remember(ready) {
+        mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_LYRIC_BLUR], Keys.D_LYRIC_BLUR, 0, 100).toFloat())
+    }
+    var bounceMode by remember(ready) {
+        mutableStateOf(prefs[Keys.K_BOUNCE_MODE]?.toString() ?: Keys.D_BOUNCE_MODE)
+    }
+    var offsetMs by remember(ready) {
+        mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_OFFSET_MS], Keys.D_OFFSET_MS, Keys.OFFSET_MIN, Keys.OFFSET_MAX).toFloat())
+    }
     var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
     var topPct by remember(ready) {
         mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_TOP_PCT], Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX).toFloat())
@@ -2235,23 +2244,26 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
         Divider()
         SwitchRow(
             "歌词居中",
-            "每行歌词水平居中；长句只把这一句略微缩小（最多 78%）保持一句，不动其它行字号；仍放不下才折行；关闭保持左对齐",
+            "每行歌词水平居中；新版默认开；长句只把这一句略微缩小（最多 78%）保持一句，不动其它行字号；仍放不下才折行",
             center,
             ready && enabled && showLyric,
         ) { v ->
-            mllPut(Keys.K_CENTER, v)
+            mllPut(Keys.K_ALIGN_CENTER, v)
             center = v
         }
         Divider()
-        SwitchRow(
-            "歌词模糊",
-            "打开：后续歌词按距离逐级模糊（0.45→6.2 dp，原版效果）；关闭：后续行保持清晰灰字，只有底部淡出区模糊",
-            lyricBlur,
-            ready && enabled && showLyric,
-        ) { v ->
-            mllPut(Keys.K_LYRIC_BLUR, v)
-            lyricBlur = v
-        }
+        SliderBlock(
+            title = "后续行模糊",
+            summary = "控制未唱到的后续歌词模糊程度：0 清晰 / 100 最柔；底部不再额外加糊",
+            valueText = "${lyricBlur.roundToInt()}",
+            pos = lyricBlur,
+            range = 0f..100f,
+            steps = 99,
+            enabled = ready && enabled && showLyric,
+            onChange = { lyricBlur = it },
+            onFinish = { mllPut(Keys.K_LYRIC_BLUR, lyricBlur.roundToInt()) },
+            onReset = { lyricBlur = Keys.D_LYRIC_BLUR.toFloat(); mllPut(Keys.K_LYRIC_BLUR, Keys.D_LYRIC_BLUR) },
+        )
         Divider()
         SwitchRow(
             "逐字歌词",
@@ -2263,15 +2275,41 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
             wordByWord = v
         }
         Divider()
-        SwitchRow(
-            "弹跳动画",
-            "换行时整列歌词带约 6% 过冲弹簧上滑；关闭后平滑滚动",
-            bounce,
-            ready && enabled && showLyric,
+        PickerRow(
+            title = "弹跳预设",
+            summary = "换行时整列歌词的弹簧回弹手感",
+            valueText = when (bounceMode) {
+                "none" -> "无（平稳直滑）"
+                "silky" -> "丝滑（无回弹）"
+                "q" -> "Q 弹（更软）"
+                "jelly" -> "果冻（弹性最强）"
+                else -> "Apple（经典回弹）"
+            },
+            items = listOf(
+                CouiMenuItem(value = "none", text = "无（平稳直滑）", selected = bounceMode == "none"),
+                CouiMenuItem(value = "silky", text = "丝滑（无回弹）", selected = bounceMode == "silky"),
+                CouiMenuItem(value = "apple", text = "Apple（经典回弹）", selected = bounceMode == "apple"),
+                CouiMenuItem(value = "q", text = "Q 弹（更软）", selected = bounceMode == "q"),
+                CouiMenuItem(value = "jelly", text = "果冻（弹性最强）", selected = bounceMode == "jelly"),
+            ),
+            enabled = ready && enabled && showLyric,
         ) { v ->
-            mllPut(Keys.K_BOUNCE, v)
-            bounce = v
+            mllPut(Keys.K_BOUNCE_MODE, v)
+            bounceMode = v
         }
+        Divider()
+        SliderBlock(
+            title = "全局歌词偏移",
+            summary = "正值让歌词提前出现，负值延后；每格 50ms",
+            valueText = "${offsetMs.roundToInt()} ms",
+            pos = offsetMs,
+            range = Keys.OFFSET_MIN.toFloat()..Keys.OFFSET_MAX.toFloat(),
+            steps = 79,
+            enabled = ready && enabled && showLyric,
+            onChange = { offsetMs = it },
+            onFinish = { mllPut(Keys.K_OFFSET_MS, offsetMs.roundToInt()) },
+            onReset = { offsetMs = 0f; mllPut(Keys.K_OFFSET_MS, 0) },
+        )
         Divider()
         SliderBlock(
             title = "当前行位置",

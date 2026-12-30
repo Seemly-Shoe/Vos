@@ -19,9 +19,11 @@ import java.util.List;
 public final class LyricRenderer {
     public static final class Style {
         public boolean wordByWord = true;
-        public boolean center = false;
-        public boolean lyricBlur = false;
-        public boolean bounce = true;
+        public boolean center = true;
+        public int lyricBlur = 55;
+        public String bounceMode = "apple";
+        public int offsetMs = 0;
+        public boolean glow = true;
         public int topPct = Keys.D_TOP_PCT;
         public float sizeSp = Keys.D_SIZE_SP;
     }
@@ -108,6 +110,7 @@ public final class LyricRenderer {
 
     public void draw(Canvas canvas, LyricDoc doc, long posMs, Style style, int w, int h, float density, float scaledDensity) {
         if (canvas == null || doc == null || doc.lines.isEmpty() || w <= 0 || h <= 0) return;
+        posMs += style.offsetMs;
         curDensity = Math.max(0.5f, density);
         long now = SystemClock.uptimeMillis();
         float dt = lastFrameMs <= 0L ? 0f : Math.min(0.25f, (now - lastFrameMs) / 1000f);
@@ -135,7 +138,7 @@ public final class LyricRenderer {
                 buildLogged = true;
                 MllLog.i(TAG, "renderer build code=v4.63 layoutSizePx=" + Math.round(baseSize)
                         + " center=" + style.center + " marginDp=" + marginDp
-                        + " maxW=" + Math.round(maxW) + " lyricBlur=" + style.lyricBlur + " bottomBlur=" + BOTTOM_BLUR_DP);
+                        + " maxW=" + Math.round(maxW) + " lyricBlur=" + style.lyricBlur + " bounce=" + style.bounceMode);
             }
         }
 
@@ -172,12 +175,13 @@ public final class LyricRenderer {
                     scrollPx = springTarget;
                     animating = false;
                 } else {
-                    if (style.bounce) {
-                        springOmega = SPRING_OMEGA_BOUNCE;
-                        springZeta = SPRING_ZETA_BOUNCE;
-                    } else {
-                        springOmega = SPRING_OMEGA_SMOOTH;
-                        springZeta = SPRING_ZETA_SMOOTH;
+                    switch (style.bounceMode == null ? "apple" : style.bounceMode) {
+                        case "none": springOmega = 18f; springZeta = 1.0f; break;
+                        case "silky": springOmega = SPRING_OMEGA_SMOOTH; springZeta = SPRING_ZETA_SMOOTH; break;
+                        case "q": springOmega = 9.0f; springZeta = 0.55f; break;
+                        case "jelly": springOmega = 8.0f; springZeta = 0.45f; break;
+                        case "apple":
+                        default: springOmega = SPRING_OMEGA_BOUNCE; springZeta = SPRING_ZETA_BOUNCE; break;
                     }
                     animating = true;
                 }
@@ -312,17 +316,14 @@ public final class LyricRenderer {
     // ------------------------------------------------------------------ 后续行：按距离逐级模糊变暗
 
     private void drawUpcomingLine(Canvas canvas, LineLayout ll, float lineTop, float left,
-                                  float bottomY, int dist, float rowH, boolean lyricBlur) {
+                                  float bottomY, int dist, float rowH, int lyricBlur) {
         if (dist < 1) return;
         int idx = Math.min(dist - 1, NEXT_ALPHA.length - 1);
         float alpha = NEXT_ALPHA[idx];
-        // 「歌词模糊」开：恢复原版后续行逐级模糊（0.45→6.2dp）；关：后续行保持清晰灰字（QQ 音乐观感）。
-        float blurDp = 0f;
-        if (lyricBlur) {
-            blurDp = NEXT_BLUR_DP[idx];
-            if (dist > NEXT_BLUR_DP.length) {
-                blurDp += (dist - NEXT_BLUR_DP.length) * 0.3f;
-            }
+        // 新版 2.1.1：后续行模糊 0–100（0 清晰 / 100 最柔）；底部不再额外加糊。
+        float blurDp = NEXT_BLUR_DP[idx] * (Math.max(0, Math.min(100, lyricBlur)) / 100f);
+        if (dist > NEXT_BLUR_DP.length) {
+            blurDp += (dist - NEXT_BLUR_DP.length) * 0.3f * (Math.max(0, Math.min(100, lyricBlur)) / 100f);
         }
         if (dist > NEXT_ALPHA.length) {
             alpha *= (float) Math.pow(0.72f, dist - NEXT_ALPHA.length);
@@ -334,7 +335,6 @@ public final class LyricRenderer {
         float bottomFade = smooth(clamp01((bottomY - lineBottom) / (rowH * 1.0f)));
         if (bottomFade <= 0.01f) return;
         alpha *= bottomFade;
-        blurDp = blurDp + (BOTTOM_BLUR_DP - blurDp) * (1f - bottomFade);
         int a = Math.round(255f * alpha);
         if (a <= 2) return;
         float baselineOffset = ll.baselineOffset;

@@ -11,7 +11,11 @@ public final class Keys {
     public static final String K_SHOW_LYRIC = "show_lyric";
     public static final String K_WORD_BY_WORD = "word_by_word";
     public static final String K_CENTER = "center";
+    public static final String K_ALIGN_CENTER = "align_center";
     public static final String K_BOUNCE = "bounce";
+    public static final String K_BOUNCE_MODE = "bounce_mode";
+    public static final String K_OFFSET_MS = "offset_ms";
+    public static final String K_GLOW = "glow";
     public static final String K_ONLINE = "online";
     public static final String K_LYRIC_BLUR = "lyric_blur";
     public static final String K_TOP_PCT = "top_pct";
@@ -23,10 +27,15 @@ public final class Keys {
     public static final int D_BG_DIM = 32;
     public static final boolean D_SHOW_LYRIC = true;
     public static final boolean D_WORD_BY_WORD = true;
-    public static final boolean D_CENTER = false;
+    public static final boolean D_CENTER = true;
     public static final boolean D_BOUNCE = true;
     public static final boolean D_ONLINE = true;
-    public static final boolean D_LYRIC_BLUR = false;
+    public static final int D_LYRIC_BLUR = 55;
+    public static final String D_BOUNCE_MODE = "apple";
+    public static final int D_OFFSET_MS = 0;
+    public static final int OFFSET_MIN = -2000;
+    public static final int OFFSET_MAX = 2000;
+    public static final boolean D_GLOW = true;
     public static final int D_TOP_PCT = 20;
     public static final int D_SIZE_SP = 24;
 

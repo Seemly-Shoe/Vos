@@ -23,7 +23,10 @@ public final class XConfig {
     public static volatile boolean center = Keys.D_CENTER;
     public static volatile boolean bounce = Keys.D_BOUNCE;
     public static volatile boolean online = Keys.D_ONLINE;
-    public static volatile boolean lyricBlur = Keys.D_LYRIC_BLUR;
+    public static volatile int lyricBlur = Keys.D_LYRIC_BLUR;
+    public static volatile String bounceMode = Keys.D_BOUNCE_MODE;
+    public static volatile int offsetMs = Keys.D_OFFSET_MS;
+    public static volatile boolean glow = Keys.D_GLOW;
     public static volatile int topPct = Keys.D_TOP_PCT;
     public static volatile int sizeSp = Keys.D_SIZE_SP;
 
@@ -73,10 +76,16 @@ public final class XConfig {
             bgDim = Keys.parseInt(p.getAll().get(Keys.K_BG_DIM), Keys.D_BG_DIM, 0, 80);
             showLyric = Keys.parseBool(p.getAll().get(Keys.K_SHOW_LYRIC), Keys.D_SHOW_LYRIC);
             wordByWord = Keys.parseBool(p.getAll().get(Keys.K_WORD_BY_WORD), Keys.D_WORD_BY_WORD);
-            center = Keys.parseBool(p.getAll().get(Keys.K_CENTER), Keys.D_CENTER);
+            Object ac = p.getAll().get(Keys.K_ALIGN_CENTER);
+            if (ac == null) ac = p.getAll().get(Keys.K_CENTER);
+            center = Keys.parseBool(ac, Keys.D_CENTER);
             bounce = Keys.parseBool(p.getAll().get(Keys.K_BOUNCE), Keys.D_BOUNCE);
             online = Keys.parseBool(p.getAll().get(Keys.K_ONLINE), Keys.D_ONLINE);
-            lyricBlur = Keys.parseBool(p.getAll().get(Keys.K_LYRIC_BLUR), Keys.D_LYRIC_BLUR);
+            lyricBlur = Keys.parseInt(p.getAll().get(Keys.K_LYRIC_BLUR), Keys.D_LYRIC_BLUR, 0, 100);
+            Object bm = p.getAll().get(Keys.K_BOUNCE_MODE);
+            bounceMode = bm == null ? Keys.D_BOUNCE_MODE : bm.toString();
+            offsetMs = Keys.parseInt(p.getAll().get(Keys.K_OFFSET_MS), Keys.D_OFFSET_MS, Keys.OFFSET_MIN, Keys.OFFSET_MAX);
+            glow = Keys.parseBool(p.getAll().get(Keys.K_GLOW), Keys.D_GLOW);
             topPct = Keys.parseInt(p.getAll().get(Keys.K_TOP_PCT), Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX);
             sizeSp = Keys.parseInt(p.getAll().get(Keys.K_SIZE_SP), Keys.D_SIZE_SP, Keys.SIZE_MIN, Keys.SIZE_MAX);
         } catch (Throwable t) {
