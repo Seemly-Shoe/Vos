@@ -10,10 +10,3 @@
 
 # 音乐锁屏歌词（MusicLockLyric 1.0.5，作者 陌语Moi）：第二 LSPosed 入口 + 反射调用，整体保留
 -keep class com.moyu.musiclocklyric.** { *; }
-
-# LiquidVivo（GPL-3.0）OriginOS 7 面板玻璃子系统：第三 LSPosed 入口 + 反射/Hook 目标，整体保留
--keep class com.LiquidVivo.** { *; }
--dontwarn com.LiquidVivo.**
--keep class com.example.liquidglass.** { *; }
--keep class com.example.blur.** { *; }
--dontwarn com.example.liquidglass.**

@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.66"
+private const val VERSION = "v4.63"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -301,7 +301,6 @@ private enum class Detail(val title: String) {
     Lyrics("原子岛歌词"),
     NotifyIsland("原子岛通知"),
     MusicLock("音乐锁屏"),
-    PanelGlass("面板玻璃"),
     Licenses("开源声明"),
 }
 
@@ -313,7 +312,6 @@ private fun searchDetail(target: SearchTarget): Detail? = when (target) {
     SearchTarget.Lyrics -> Detail.Lyrics
     SearchTarget.Notify -> Detail.NotifyIsland
     SearchTarget.MusicLock -> Detail.MusicLock
-    SearchTarget.PanelGlass -> Detail.PanelGlass
     SearchTarget.Licenses -> Detail.Licenses
     SearchTarget.Tools, SearchTarget.About -> null
 }
@@ -1317,12 +1315,6 @@ private fun featureEntries(): List<FeatureEntry> = listOf(
         ImageVector.vectorResource(R.drawable.ic_set_20_lock),
         Detail.MusicLock,
     ),
-    FeatureEntry(
-        "面板玻璃",
-        "控制中心 / 通知中心原生玻璃材质",
-        ImageVector.vectorResource(R.drawable.ic_set_12_sliders),
-        Detail.PanelGlass,
-    ),
 )
 
 /** 功能页搜索是否展开：只有「功能」页签有搜索。 */
@@ -2279,226 +2271,6 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     )
 }
 
-// ---------- 面板玻璃（LiquidVivo OriginOS 7 原生面板材质移植） ----------
-
-private const val LV_ENABLED = "os7_liquidglass_customization_enabled"
-private const val LV_BACKGROUND = "os7_panel_glass_background"
-private const val LV_BLUR = "os7_panel_glass_blur"
-private const val LV_REFRACTION = "os7_panel_glass_refraction"
-private const val LV_RANGE = "os7_panel_glass_refraction_range"
-private const val LV_LIGHT = "os7_panel_glass_light"
-private const val LV_LIGHT_WIDTH = "os7_panel_glass_light_width"
-private const val LV_CONTROL_TINT = "os7_panel_glass_control_background_tint"
-private const val LV_VOLUME_BLUR = "os7_volume_glass_blur_percent"
-private const val LV_VOLUME_REFRACTION = "os7_volume_glass_refraction_percent"
-private const val LV_RIM = "liquidglass_directional_rim"
-
-/** LiquidVivo 的远程偏好是 32 分片：按键 hash 路由到 liquidvivo_hooks_shard_N。 */
-private fun lvShardName(key: String): String =
-    "liquidvivo_hooks_shard_" + ((key.hashCode() and Int.MAX_VALUE) % 32)
-
-private fun lvReadInt(key: String, def: Int): Int {
-    return try {
-        val m = Remote.allTyped(lvShardName(key))
-        when (val v = m?.get(key)) {
-            is Number -> v.toInt()
-            is String -> v.toIntOrNull() ?: def
-            is Boolean -> if (v) 1 else 0
-            else -> def
-        }
-    } catch (t: Throwable) {
-        def
-    }
-}
-
-private fun lvReadBool(key: String, def: Boolean): Boolean {
-    return try {
-        val m = Remote.allTyped(lvShardName(key))
-        when (val v = m?.get(key)) {
-            is Boolean -> v
-            is Number -> v.toInt() != 0
-            is String -> v == "1" || v.equals("true", ignoreCase = true)
-            else -> def
-        }
-    } catch (t: Throwable) {
-        def
-    }
-}
-
-private fun lvPut(key: String, value: Any) {
-    try {
-        val m = HashMap<String, Any>()
-        m[key] = value
-        Remote.putAllTyped(lvShardName(key), m)
-    } catch (t: Throwable) {
-    }
-}
-
-@Composable
-private fun PanelGlassDetail(colors: CouiPageColors, ready: Boolean) {
-    var on by remember(ready) { mutableStateOf(lvReadBool(LV_ENABLED, true)) }
-    var background by remember(ready) { mutableFloatStateOf(lvReadInt(LV_BACKGROUND, 100).toFloat()) }
-    var blur by remember(ready) { mutableFloatStateOf(lvReadInt(LV_BLUR, 150).toFloat()) }
-    var refraction by remember(ready) { mutableFloatStateOf(lvReadInt(LV_REFRACTION, 150).toFloat()) }
-    var range by remember(ready) { mutableFloatStateOf(lvReadInt(LV_RANGE, 130).toFloat()) }
-    var light by remember(ready) { mutableFloatStateOf(lvReadInt(LV_LIGHT, 150).toFloat()) }
-    var lightWidth by remember(ready) { mutableFloatStateOf(lvReadInt(LV_LIGHT_WIDTH, 150).toFloat()) }
-    var controlTint by remember(ready) { mutableFloatStateOf(lvReadInt(LV_CONTROL_TINT, 100).toFloat()) }
-    var volumeBlur by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_BLUR, 140).toFloat()) }
-    var volumeRefraction by remember(ready) { mutableFloatStateOf(lvReadInt(LV_VOLUME_REFRACTION, 140).toFloat()) }
-    var rim by remember(ready) { mutableStateOf(lvReadBool(LV_RIM, false)) }
-
-    Group(colors = colors) {
-        SwitchRow(
-            "控制中心 / 通知中心原生玻璃",
-            "在系统原生控制中心与通知中心的面板上调整模糊 / 折射 / 高光 / 色调；关闭后恢复系统原生材质。总开关需重启系统界面并让插件重新加载后生效",
-            on,
-            ready,
-        ) { v ->
-            lvPut(LV_ENABLED, v)
-            on = v
-        }
-    }
-
-    Group(title = "玻璃描边", colors = colors) {
-        SwitchRow(
-            "方向光描边（黑边 / 高光）",
-            "LiquidVivo 的玻璃轮廓描边：外侧黑色描边 + 白色高光。默认关；关掉后只保留玻璃本体，不会有那圈黑边",
-            rim,
-            ready && on,
-        ) { v ->
-            lvPut(LV_RIM, v)
-            rim = v
-        }
-    }
-
-    Group(title = "面板材质", colors = colors) {
-        SliderBlock(
-            title = "背景强度",
-            summary = "面板底色强度；100% 为原生基准（默认 100%）",
-            valueText = "${background.roundToInt()}%",
-            pos = background,
-            range = 0f..500f,
-            steps = 499,
-            enabled = ready && on,
-            onChange = { background = it },
-            onFinish = { lvPut(LV_BACKGROUND, background.roundToInt()) },
-            onReset = { background = 100f; lvPut(LV_BACKGROUND, 100) },
-        )
-        Divider()
-        SliderBlock(
-            title = "模糊",
-            summary = "面板背景模糊半径；100% 为原生基准，默认 150%",
-            valueText = "${blur.roundToInt()}%",
-            pos = blur,
-            range = 0f..300f,
-            steps = 299,
-            enabled = ready && on,
-            onChange = { blur = it },
-            onFinish = { lvPut(LV_BLUR, blur.roundToInt()) },
-            onReset = { blur = 150f; lvPut(LV_BLUR, 150) },
-        )
-        Divider()
-        SliderBlock(
-            title = "折射强度",
-            summary = "液态玻璃透镜折射；100% 为原生基准，默认 150%",
-            valueText = "${refraction.roundToInt()}%",
-            pos = refraction,
-            range = 0f..300f,
-            steps = 299,
-            enabled = ready && on,
-            onChange = { refraction = it },
-            onFinish = { lvPut(LV_REFRACTION, refraction.roundToInt()) },
-            onReset = { refraction = 150f; lvPut(LV_REFRACTION, 150) },
-        )
-        Divider()
-        SliderBlock(
-            title = "折射范围",
-            summary = "折射作用的边缘范围；100% 为原生基准，默认 130%",
-            valueText = "${range.roundToInt()}%",
-            pos = range,
-            range = 0f..300f,
-            steps = 299,
-            enabled = ready && on,
-            onChange = { range = it },
-            onFinish = { lvPut(LV_RANGE, range.roundToInt()) },
-            onReset = { range = 130f; lvPut(LV_RANGE, 130) },
-        )
-        Divider()
-        SliderBlock(
-            title = "边缘高光",
-            summary = "玻璃边缘高光强度；100% 为原生基准，默认 150%",
-            valueText = "${light.roundToInt()}%",
-            pos = light,
-            range = 0f..300f,
-            steps = 299,
-            enabled = ready && on,
-            onChange = { light = it },
-            onFinish = { lvPut(LV_LIGHT, light.roundToInt()) },
-            onReset = { light = 150f; lvPut(LV_LIGHT, 150) },
-        )
-        Divider()
-        SliderBlock(
-            title = "高光宽度",
-            summary = "玻璃边缘高光宽度；100% 为原生基准，默认 150%",
-            valueText = "${lightWidth.roundToInt()}%",
-            pos = lightWidth,
-            range = 0f..300f,
-            steps = 299,
-            enabled = ready && on,
-            onChange = { lightWidth = it },
-            onFinish = { lvPut(LV_LIGHT_WIDTH, lightWidth.roundToInt()) },
-            onReset = { lightWidth = 150f; lvPut(LV_LIGHT_WIDTH, 150) },
-        )
-        Divider()
-        SliderBlock(
-            title = "控制中心背景色调",
-            summary = "控制中心背景底色叠加强度；0–100%，默认 100%",
-            valueText = "${controlTint.roundToInt()}%",
-            pos = controlTint,
-            range = 0f..100f,
-            steps = 99,
-            enabled = ready && on,
-            onChange = { controlTint = it },
-            onFinish = { lvPut(LV_CONTROL_TINT, controlTint.roundToInt()) },
-            onReset = { controlTint = 100f; lvPut(LV_CONTROL_TINT, 100) },
-        )
-    }
-
-    Group(title = "音量面板", colors = colors) {
-        SliderBlock(
-            title = "音量玻璃模糊",
-            summary = "音量面板背景模糊；100% 为原生基准，默认 140%",
-            valueText = "${volumeBlur.roundToInt()}%",
-            pos = volumeBlur,
-            range = 0f..300f,
-            steps = 299,
-            enabled = ready && on,
-            onChange = { volumeBlur = it },
-            onFinish = { lvPut(LV_VOLUME_BLUR, volumeBlur.roundToInt()) },
-            onReset = { volumeBlur = 140f; lvPut(LV_VOLUME_BLUR, 140) },
-        )
-        Divider()
-        SliderBlock(
-            title = "音量玻璃折射",
-            summary = "音量面板折射强度；100% 为原生基准，默认 140%",
-            valueText = "${volumeRefraction.roundToInt()}%",
-            pos = volumeRefraction,
-            range = 0f..300f,
-            steps = 299,
-            enabled = ready && on,
-            onChange = { volumeRefraction = it },
-            onFinish = { lvPut(LV_VOLUME_REFRACTION, volumeRefraction.roundToInt()) },
-            onReset = { volumeRefraction = 140f; lvPut(LV_VOLUME_REFRACTION, 140) },
-        )
-    }
-
-    Footer(
-        text = "默认参数是一组可见的玻璃强度（模糊/折射/高光 150%、范围 130%），调到 100% 即系统原生外观；滑杆每 0.7 秒自动对齐一次，基本实时生效。总开关和首次安装需重启系统界面，并确保 vivo 系统界面插件进程已加载。命中日志以 LV 开头写入 island-diag.log。",
-        color = colors.summary,
-    )
-}
-
 // ---------- 二级页外壳（照官方 DemoSettingsPage） ----------
 
 @Composable
@@ -2595,7 +2367,6 @@ private fun DetailPage(
                     Detail.Lyrics -> LyricsDetail(colors, ready)
                     Detail.NotifyIsland -> NotifyDetail(colors, ready, onOpenApps)
                     Detail.MusicLock -> MusicLockDetail(colors, ready)
-                    Detail.PanelGlass -> PanelGlassDetail(colors, ready)
                     Detail.Licenses -> LicensesPage(colors)
                 }
             }
@@ -3892,8 +3663,6 @@ private fun LicensesPage(colors: CouiPageColors) {
         InfoRow("OpenCC（繁简/异体映射）", "BYVoid")
         Divider()
         InfoRow("音乐锁屏歌词（MusicLockLyric 1.0.5）", "陌语Moi")
-        Divider()
-        InfoRow("OriginOS 7 面板玻璃（LiquidVivo 2.3.119，GPL-3.0）", "Sleep-jay")
     }
 
     Footer(
