@@ -26,7 +26,7 @@ public final class Keys {
     public static final boolean D_BOUNCE = true;
     public static final boolean D_ONLINE = true;
     public static final int D_TOP_PCT = 20;
-    public static final int D_SIZE_SP = 30;
+    public static final int D_SIZE_SP = 24;
 
     public static final int TOP_MIN = 18;
     public static final int TOP_MAX = 50;

@@ -42,11 +42,14 @@ public final class LyricRenderer {
     /** 关闭逐字时整行一起变白的淡入时长。 */
     private static final long LINE_FADE_MS = 220L;
 
-    /** 后续第 1..10 行的透明度与模糊（dp），距离越远越暗越糊。 */
+    /**
+     * 后续第 1..10 行的透明度：距离越远越暗，但保持清晰（QQ 音乐式）。
+     * 之前每行还叠加了 NEXT_BLUR_DP 的渐进模糊，结果整屏歌词都发糊；现在后续行不再模糊，
+     * 只有接近底部淡出区时才加模糊（BOTTOM_BLUR_DP），当前行与大部分后续行都是清晰文字。
+     */
     private static final float[] NEXT_ALPHA = {0.62f, 0.49f, 0.39f, 0.30f, 0.23f, 0.17f, 0.125f, 0.09f, 0.06f, 0.04f};
-    private static final float[] NEXT_BLUR_DP = {0.45f, 1.15f, 1.95f, 2.8f, 3.6f, 4.3f, 4.9f, 5.4f, 5.8f, 6.2f};
-    /** 底部淡出时的最大模糊，取后续行最深一档，保证和歌词渐进模糊同一套数值。 */
-    private static final float BOTTOM_BLUR_DP = NEXT_BLUR_DP[NEXT_BLUR_DP.length - 1];
+    /** 底部淡出时的最大模糊（dp）；只有进入视口底部渐隐区的行才会用到。 */
+    private static final float BOTTOM_BLUR_DP = 6.2f;
     /** 居中模式为保证「一句一行」最多自动缩到原字号的 62%（和 QQ 音乐居中歌词类似）。 */
     private static final float MIN_CENTER_SCALE = 0.62f;
 
@@ -314,10 +317,10 @@ public final class LyricRenderer {
         if (dist < 1) return;
         int idx = Math.min(dist - 1, NEXT_ALPHA.length - 1);
         float alpha = NEXT_ALPHA[idx];
-        float blurDp = NEXT_BLUR_DP[idx];
+        // 后续行不按距离逐级模糊，保持清晰灰字（QQ 音乐居中歌词观感）；只靠透明度区分远近。
+        float blurDp = 0f;
         if (dist > NEXT_ALPHA.length) {
             alpha *= (float) Math.pow(0.72f, dist - NEXT_ALPHA.length);
-            blurDp += (dist - NEXT_ALPHA.length) * 0.3f;
         }
         // 底部过渡按整行底部离视口底边的高度算：整行完全进入底部渐隐区前不会碰到裁切线，
         // 避免字被 clipRect 硬切；渐隐过程中同步加大模糊，最大取后续行最深一档 BOTTOM_BLUR_DP（6.2dp），
