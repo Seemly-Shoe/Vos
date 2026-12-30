@@ -2,7 +2,7 @@
 
 > 仿 iOS 状态栏、原子岛玻璃、歌词与通知增强。适用于 vivo OriginOS 7（Android 17）+ LSPosed。
 >
-> 当前版本：**v4.68**（versionCode 470）
+> 当前版本：**v4.69**（versionCode 471）
 >
 > 构建：`/opt/gradle-9.9.3/bin/gradle assembleRelease`（Gradle 9.9.3 + AGP 内置 Kotlin + Jetpack Compose + COUI-Kit）
 
@@ -26,6 +26,7 @@
 - **样式**：玻璃材质、形状跟随与高级参数，可调色 / 透明度 / 圆角 / 描边等
 - **歌词**：左右显示、版式、滚动与切换动画
 - **通知**：消息、取件码、通话、充电与下载上岛；下载岛支持圆环 / 百分比、宽度 38%–60%、双岛共用上限；通话岛微信来电保持与联系人头像
+- **仿苹果后台**：多任务 iOS 风格（藏清除栏 / 大圆角 / 扁平层叠 / 藏应用名与箭头 / 锁头 / 卡片头点击）；需在 LSPosed 勾选系统桌面作用域
 
 ### 音乐锁屏（MusicLockLyric，OS7 适配）
 
@@ -58,7 +59,7 @@
 
 1. 安装 APK。
 2. 打开 **LSPosed** → 模块 → 启用「Vos」。
-3. 作用域勾选 **系统界面**（`com.android.systemui`）与 **vivo 系统界面插件**（`com.vivo.systemuiplugin`）。
+3. 作用域勾选 **系统界面**（`com.android.systemui`）、**vivo 系统界面插件**（`com.vivo.systemuiplugin`）与 **vivo 原子随身听**（`com.vivo.musicwidgetmix`）；使用「仿苹果后台」时再勾 **系统桌面**（`com.bbk.launcher2`）。
 4. 重启系统界面（设置页「重启系统界面」或 `su -c 'kill -9 $(pidof com.android.systemui)'`）。
 5. 打开 Vos 调整，设置实时生效。
 

@@ -155,7 +155,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.68"
+private const val VERSION = "v4.69"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -301,6 +301,7 @@ private enum class Detail(val title: String) {
     Lyrics("原子岛歌词"),
     NotifyIsland("原子岛通知"),
     MusicLock("音乐锁屏"),
+    IosRecents("仿苹果后台"),
     Licenses("开源声明"),
 }
 
@@ -312,6 +313,7 @@ private fun searchDetail(target: SearchTarget): Detail? = when (target) {
     SearchTarget.Lyrics -> Detail.Lyrics
     SearchTarget.Notify -> Detail.NotifyIsland
     SearchTarget.MusicLock -> Detail.MusicLock
+    SearchTarget.IosRecents -> Detail.IosRecents
     SearchTarget.Licenses -> Detail.Licenses
     SearchTarget.Tools, SearchTarget.About -> null
 }
@@ -1349,6 +1351,12 @@ private fun featureEntries(): List<FeatureEntry> = listOf(
         Detail.NotifyIsland,
     ),
     FeatureEntry(
+        "仿苹果后台",
+        "iOS 风格多任务：藏清除栏、扁平层叠、大圆角",
+        ImageVector.vectorResource(R.drawable.ic_set_13_rings),
+        Detail.IosRecents,
+    ),
+    FeatureEntry(
         "音乐锁屏",
         "锁屏大封面全屏模糊 + 逐字歌词",
         ImageVector.vectorResource(R.drawable.ic_set_20_lock),
@@ -2310,6 +2318,81 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     )
 }
 
+// ---------- 仿苹果后台（com.eta.iosrecents 2.60 行为重写；系统桌面 com.bbk.launcher2） ----------
+
+private const val IR_GROUP = "ios_recents"
+
+private fun irReadBool(key: String, def: Boolean): Boolean {
+    return try {
+        val m = Remote.allTyped(IR_GROUP)
+        when (val v = m?.get(key)) {
+            is Boolean -> v
+            is Number -> v.toInt() != 0
+            is String -> v == "1" || v.equals("true", ignoreCase = true)
+            else -> def
+        }
+    } catch (t: Throwable) {
+        def
+    }
+}
+
+private fun irPutBool(key: String, v: Boolean) {
+    try {
+        val m = HashMap<String, Any>()
+        m[key] = v
+        Remote.putAllTyped(IR_GROUP, m)
+    } catch (t: Throwable) {
+    }
+}
+
+@Composable
+private fun IosRecentsDetail(colors: CouiPageColors, ready: Boolean) {
+    var hideClear by remember { mutableStateOf(irReadBool("hide_clear", true)) }
+    var corner by remember { mutableStateOf(irReadBool("corner", true)) }
+    var stack by remember { mutableStateOf(irReadBool("stack", true)) }
+    var hideLabel by remember { mutableStateOf(irReadBool("hide_label", true)) }
+    var hideTriangle by remember { mutableStateOf(irReadBool("hide_triangle", true)) }
+    var hideLock by remember { mutableStateOf(irReadBool("hide_lock", false)) }
+    var disableHeaderMenu by remember { mutableStateOf(irReadBool("disable_header_menu", true)) }
+
+    Group(title = "多任务卡片", colors = colors) {
+        SwitchRow("隐藏清除栏", "去掉多任务底部的「清除」按钮（苹果后台本无此按钮）", hideClear, ready) { v ->
+            irPutBool("hide_clear", v); hideClear = v
+        }
+        Divider()
+        SwitchRow("卡片大圆角", "卡片圆角加大到 iOS 风格（至少 40dp），缩略图同步裁剪", corner, ready) { v ->
+            irPutBool("corner", v); corner = v
+        }
+        Divider()
+        SwitchRow("扁平层叠", "邻卡同尺寸、不变暗、无阴影高度", stack, ready) { v ->
+            irPutBool("stack", v); stack = v
+        }
+    }
+
+    Group(title = "卡片内容", colors = colors) {
+        SwitchRow("隐藏应用名", "去掉卡片上的应用名；关闭恢复显示", hideLabel, ready) { v ->
+            irPutBool("hide_label", v); hideLabel = v
+        }
+        Divider()
+        SwitchRow("去掉 ▽", "只去掉应用名右边的箭头，应用名保留；切换后重新打开多任务生效（必要时重启系统桌面）", hideTriangle, ready) { v ->
+            irPutBool("hide_triangle", v); hideTriangle = v
+        }
+        Divider()
+        SwitchRow("隐藏锁定图标", "去掉卡片上的小锁头；关闭时锁头保留但往左挪约 20dp，离开卡片头更近", hideLock, ready) { v ->
+            irPutBool("hide_lock", v); hideLock = v
+        }
+        Divider()
+        SwitchRow("关闭卡片头点击", "点卡片头的图标/名字不再弹锁定、分屏、小窗菜单，直接进应用", disableHeaderMenu, ready) { v ->
+            irPutBool("disable_header_menu", v); disableHeaderMenu = v
+        }
+    }
+
+    Footer(
+        text = "需在 LSPosed 中给 Vos 勾选「系统桌面」（com.bbk.launcher2）；修改后重新打开多任务生效。去掉箭头切换后需重新打开多任务（必要时重启系统桌面）。隐私空间只去掉箭头，其余保持原生样式。命中日志以 recents 开头写入 island-diag.log。",
+        color = colors.summary,
+    )
+}
+
 // ---------- 二级页外壳（照官方 DemoSettingsPage） ----------
 
 @Composable
@@ -2406,6 +2489,7 @@ private fun DetailPage(
                     Detail.Lyrics -> LyricsDetail(colors, ready)
                     Detail.NotifyIsland -> NotifyDetail(colors, ready, onOpenApps)
                     Detail.MusicLock -> MusicLockDetail(colors, ready)
+                    Detail.IosRecents -> IosRecentsDetail(colors, ready)
                     Detail.Licenses -> LicensesPage(colors)
                 }
             }

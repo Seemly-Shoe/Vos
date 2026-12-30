@@ -21,6 +21,7 @@ internal enum class SearchTarget(val label: String) {
     Lyrics("原子岛歌词"),
     Notify("原子岛通知"),
     MusicLock("音乐锁屏"),
+    IosRecents("仿苹果后台"),
     Tools("工具"),
     About("关于"),
     Licenses("开源声明"),
@@ -147,6 +148,15 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("当前行位置", "当前行顶部距屏幕顶部的位置（18%–50%）", SearchTarget.MusicLock, "music_lock_lyric top_pct 位置 当前行"),
     e("歌词字号", "全屏音乐锁屏歌词字号（18–36 sp）", SearchTarget.MusicLock, "music_lock_lyric size_sp 字号 大小"),
 
+    // ---------- 仿苹果后台 ----------
+    e("仿苹果后台", "iOS 风格多任务：隐藏清除栏、扁平层叠、大圆角", SearchTarget.IosRecents, "ios_recents recents 多任务 后台 卡片 仿苹果 系统桌面"),
+    e("隐藏清除栏", "去掉多任务底部的清除按钮", SearchTarget.IosRecents, "ios_recents hide_clear 清除栏 多任务"),
+    e("卡片大圆角", "卡片圆角至少 40dp，缩略图同步裁剪", SearchTarget.IosRecents, "ios_recents corner 圆角 卡片"),
+    e("扁平层叠", "邻卡同尺寸、不变暗、无阴影高度", SearchTarget.IosRecents, "ios_recents stack 层叠 扁平"),
+    e("隐藏应用名 / 去掉箭头", "去掉卡片上的应用名或名字右边箭头", SearchTarget.IosRecents, "ios_recents hide_label hide_triangle 应用名 箭头"),
+    e("隐藏锁定图标", "去掉卡片上的小锁头，或把锁头往左挪 20dp", SearchTarget.IosRecents, "ios_recents hide_lock 锁定 锁头"),
+    e("关闭卡片头点击", "点卡片头不再弹菜单，直接进应用", SearchTarget.IosRecents, "ios_recents disable_header_menu 卡片头 菜单"),
+
     // ---------- 工具 ----------
     e("重启系统界面", "只重启系统界面，不重启手机；状态栏没刷新时点这里", SearchTarget.Tools, "设置 工具 重启 restart systemui root 状态栏"),
     e("备份配置", "把当前所有设置存成 JSON，放在手机 Download 目录", SearchTarget.Tools, "设置 工具 备份 backup json 导出 配置"),
@@ -235,6 +245,7 @@ internal fun searchTargetIcon(target: SearchTarget): ImageVector = when (target)
     SearchTarget.Lyrics -> ImageVector.vectorResource(R.drawable.ic_ui_lyrics)
     SearchTarget.Notify -> CouiIcons.Filled.Bell
     SearchTarget.MusicLock -> ImageVector.vectorResource(R.drawable.ic_set_20_lock)
+    SearchTarget.IosRecents -> ImageVector.vectorResource(R.drawable.ic_set_13_rings)
     SearchTarget.Tools -> CouiIcons.Filled.Setting
     SearchTarget.About -> CouiIcons.Outlined.Info
     SearchTarget.Licenses -> CouiIcons.Filled.BookOpen
