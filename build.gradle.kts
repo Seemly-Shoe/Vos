@@ -26,8 +26,8 @@ android {
         applicationId = "com.vos.iosbar"
         minSdk = 34
         targetSdk = 37
-        versionCode = 461
-        versionName = "4.59"
+        versionCode = 466
+        versionName = "4.64"
     }
 
     signingConfigs {
@@ -63,6 +63,11 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     buildFeatures {

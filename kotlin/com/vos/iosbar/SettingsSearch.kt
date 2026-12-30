@@ -21,6 +21,7 @@ internal enum class SearchTarget(val label: String) {
     Lyrics("原子岛歌词"),
     Notify("原子岛通知"),
     MusicLock("音乐锁屏"),
+    PanelGlass("面板玻璃"),
     Tools("工具"),
     About("关于"),
     Licenses("开源声明"),
@@ -144,6 +145,16 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SearchEntry> = listOf(
     e("当前行位置", "当前行顶部距屏幕顶部的位置（18%–50%）", SearchTarget.MusicLock, "music_lock_lyric top_pct 位置 当前行"),
     e("歌词字号", "全屏音乐锁屏歌词字号（18–36 sp）", SearchTarget.MusicLock, "music_lock_lyric size_sp 字号 大小"),
 
+    // ---------- 面板玻璃 ----------
+    e("控制中心 / 通知中心原生玻璃", "在系统原生控制中心与通知中心面板上调整模糊 / 折射 / 高光 / 色调；关闭恢复原生材质", SearchTarget.PanelGlass, "os7_liquidglass_customization_enabled 原生 面板 玻璃 控制中心 通知中心 材质"),
+    e("背景强度", "面板底色强度 0–500%，100% 为原生基准", SearchTarget.PanelGlass, "os7_panel_glass_background 背景 底色"),
+    e("面板模糊", "面板背景模糊半径 0–300%，100% 为原生基准", SearchTarget.PanelGlass, "os7_panel_glass_blur 模糊"),
+    e("折射强度", "液态玻璃透镜折射 0–300%", SearchTarget.PanelGlass, "os7_panel_glass_refraction 折射"),
+    e("折射范围", "折射边缘范围 0–300%", SearchTarget.PanelGlass, "os7_panel_glass_refraction_range 折射范围"),
+    e("边缘高光", "玻璃边缘高光强度 / 宽度 0–300%", SearchTarget.PanelGlass, "os7_panel_glass_light os7_panel_glass_light_width 高光 描边"),
+    e("控制中心背景色调", "控制中心背景底色叠加强度 0–100%", SearchTarget.PanelGlass, "os7_panel_glass_control_background_tint 色调"),
+    e("音量玻璃模糊 / 折射", "音量面板背景模糊与折射 0–300%", SearchTarget.PanelGlass, "os7_volume_glass_blur_percent os7_volume_glass_refraction_percent 音量"),
+
     // ---------- 工具 ----------
     e("重启系统界面", "只重启系统界面，不重启手机；状态栏没刷新时点这里", SearchTarget.Tools, "设置 工具 重启 restart systemui root 状态栏"),
     e("备份配置", "把当前所有设置存成 JSON，放在手机 Download 目录", SearchTarget.Tools, "设置 工具 备份 backup json 导出 配置"),
@@ -232,6 +243,7 @@ internal fun searchTargetIcon(target: SearchTarget): ImageVector = when (target)
     SearchTarget.Lyrics -> ImageVector.vectorResource(R.drawable.ic_ui_lyrics)
     SearchTarget.Notify -> CouiIcons.Filled.Bell
     SearchTarget.MusicLock -> ImageVector.vectorResource(R.drawable.ic_set_20_lock)
+    SearchTarget.PanelGlass -> ImageVector.vectorResource(R.drawable.ic_set_12_sliders)
     SearchTarget.Tools -> CouiIcons.Filled.Setting
     SearchTarget.About -> CouiIcons.Outlined.Info
     SearchTarget.Licenses -> CouiIcons.Filled.BookOpen

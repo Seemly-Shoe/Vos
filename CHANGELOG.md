@@ -1,5 +1,19 @@
 # 更新日志
 
+## v4.64
+
+### 新增
+- 原生控制中心 / 通知中心面板玻璃（移植自 LiquidVivo 2.3.119，GPL-3.0，作者 Sleep-jay）：
+  - 使用 LiquidVivo 原生 OS7 面板玻璃子系统（`Os7PanelGlass`、`Os7ControlGlassStates`、`Os7DetailSliders`、`Os7MusicGlass`、`OriginOs7TileBackdrop`、`Os7NativeGlassRim`、`OriginOs7PanelMaterialGuard` 等）与 `glass-renderer` 渲染库
+  - 面板材质参数：背景强度 0–500%、模糊 0–300%、折射强度 / 范围 0–300%、边缘高光强度 / 宽度 0–300%、控制中心背景色调 0–100%
+  - 音量面板玻璃：模糊 / 折射 0–300%
+  - 功能页新增「面板玻璃」入口，设置页新增对应参数页；修改实时生效（约 1 秒）
+  - 不做桌面 / 文件夹 / 搜索 / 最近任务 / 系统 App 底栏 / 原子岛胶囊材质统一
+- 第三个 LSPosed 入口 `com.LiquidVivo.xposed.HookEntry`，仅注册系统界面 / vivo 系统界面插件 / 原子随身听三个作用域；日志以 `LV` 前缀写入 island-diag.log
+
+### 说明
+- 首次安装或切换总开关需重启系统界面并确保 `com.vivo.systemuiplugin` 进程已加载；若控制中心/通知中心无变化，先看 island-diag.log 里是否有 `LV` 开头的安装日志
+
 ## v4.63
 
 ### 修复
