@@ -47,6 +47,8 @@ public final class LyricRenderer {
     private static final float[] NEXT_BLUR_DP = {0.45f, 1.15f, 1.95f, 2.8f, 3.6f, 4.3f, 4.9f, 5.4f, 5.8f, 6.2f};
     /** 底部淡出时的最大模糊，取后续行最深一档，保证和歌词渐进模糊同一套数值。 */
     private static final float BOTTOM_BLUR_DP = NEXT_BLUR_DP[NEXT_BLUR_DP.length - 1];
+    /** 居中模式为保证「一句一行」最多自动缩到原字号的 62%（和 QQ 音乐居中歌词类似）。 */
+    private static final float MIN_CENTER_SCALE = 0.62f;
 
     /** 换行弹簧：欠阻尼，尾部约 8% 过冲后缓慢回落。 */
     private static final float SPRING_OMEGA_BOUNCE = 9.5f;
@@ -61,6 +63,7 @@ public final class LyricRenderer {
     private LyricDoc layoutDoc;
     private float layoutSizePx;
     private float layoutMaxW;
+    private boolean layoutCenter;
     private DocLayout layout;
 
     // ---------------------------------------------------------------- 滚动/动画状态
@@ -104,12 +107,30 @@ public final class LyricRenderer {
         float baseSize = Math.max(10f, style.sizeSp) * scaledDensity;
         float maxW = Math.max(80f * density, w - 2f * LEFT_MARGIN_DP * density);
         boolean rebuild = layout == null || layoutDoc != doc
-                || Math.abs(layoutSizePx - baseSize) > 0.01f || Math.abs(layoutMaxW - maxW) > 0.5f;
+                || Math.abs(layoutSizePx - baseSize) > 0.01f || Math.abs(layoutMaxW - maxW) > 0.5f
+                || layoutCenter != style.center;
         if (rebuild) {
-            layout = buildLayout(doc, baseSize, maxW);
+            float effective = baseSize;
+            if (style.center) {
+                // QQ 音乐式居中：先尽量把整句放成一行，放不下就整首统一缩小字号（像 QQ 音乐那样所有行同字号、
+                // 一句一行居中），而不是折出「厌旧」「沉默」这种短尾巴；缩到 62% 仍放不下才走折行兜底。
+                for (int iter = 0; iter < 12; iter++) {
+                    DocLayout test = buildLayout(doc, effective, maxW, true);
+                    boolean wrapped = false;
+                    for (LineLayout tll : test.lines) {
+                        if (tll.rows.size() > 1) { wrapped = true; break; }
+                    }
+                    if (!wrapped) break;
+                    float next = effective * 0.94f;
+                    if (next < baseSize * MIN_CENTER_SCALE) break;
+                    effective = next;
+                }
+            }
+            layout = buildLayout(doc, effective, maxW, style.center);
             layoutDoc = doc;
             layoutSizePx = baseSize;
             layoutMaxW = maxW;
+            layoutCenter = style.center;
             focus = -1;
             animating = false;
             scrollVel = 0f;
@@ -204,12 +225,20 @@ public final class LyricRenderer {
             float lineTop = anchorY + (layout.tops[i] - scrollPx);
             if (lineTop > bottomY) break;
             if (lineTop + ll.height < clipTop - rowH * 0.1f) continue;
+            // 居中模式按「整句」作为一个块居中：折行后的续行与该句首行左对齐，而不是每一行单独居中，
+            // 避免「厌旧」「沉默」这种短尾巴孤零零飘在屏幕中间。
+            float lineLeft = left;
+            if (style.center) {
+                float lineW = 0f;
+                for (RowLayout row : ll.rows) lineW = Math.max(lineW, row.width);
+                lineLeft = left + Math.max(0f, (centerW - lineW) / 2f);
+            }
             if (i == focus) {
-                drawFocusLine(canvas, ll, lineTop, anchorY, left, centerW, style, posMs, rowH);
+                drawFocusLine(canvas, ll, lineTop, anchorY, lineLeft, style, posMs, rowH);
             } else if (i < focus) {
-                drawPastLine(canvas, ll, lineTop, anchorY, left, centerW, style.center, rowH);
+                drawPastLine(canvas, ll, lineTop, anchorY, lineLeft, rowH);
             } else {
-                drawUpcomingLine(canvas, ll, lineTop, left, centerW, style.center, bottomY, i - focus, rowH);
+                drawUpcomingLine(canvas, ll, lineTop, lineLeft, bottomY, i - focus, rowH);
             }
         }
         canvas.restore();
@@ -218,7 +247,7 @@ public final class LyricRenderer {
     // ------------------------------------------------------------------ 当前行（顶部槽位）
 
     private void drawFocusLine(Canvas canvas, LineLayout ll, float lineTop, float anchorY,
-                               float left, float centerW, Style style, long posMs, float rowH) {
+                               float left, Style style, long posMs, float rowH) {
         LyricDoc.Line line = ll.line;
         float settle = clamp01((lineTop - anchorY) / (rowH * 1.5f));
         float extraBlur = 1.3f * settle;
@@ -236,9 +265,8 @@ public final class LyricRenderer {
         for (RowLayout row : ll.rows) {
             if (row.text == null || row.text.isEmpty()) continue;
             float baseline = lineTop + row.top + baselineOffset;
-            float rowX = rowX(left, centerW, row, style.center);
             // 当前行未唱部分：清晰灰字（不模糊，只有移动入位时带一点动态柔化）
-            drawText(canvas, row.text, rowX, baseline, layout.textSizePx,
+            drawText(canvas, row.text, left, baseline, layout.textSizePx,
                     Color.argb(baseAlpha, 255, 255, 255), extraBlur, true);
             if (wbw) {
                 for (Pos p : row.pos) {
@@ -247,12 +275,12 @@ public final class LyricRenderer {
                     float pr = smooth(clamp01((posMs - tk.startMs) / (float) TOKEN_FADE_MS));
                     if (pr <= 0.001f) continue;
                     int a = Math.round(255f * pr * alphaFactor);
-                    drawText(canvas, tk.text, rowX + p.x, baseline, layout.textSizePx,
+                    drawText(canvas, tk.text, left + p.x, baseline, layout.textSizePx,
                             Color.argb(a, 255, 255, 255), extraBlur, false);
                 }
             } else if (lineReveal > 0.001f) {
                 int a = Math.round(255f * lineReveal * alphaFactor);
-                drawText(canvas, row.text, rowX, baseline, layout.textSizePx,
+                drawText(canvas, row.text, left, baseline, layout.textSizePx,
                         Color.argb(a, 255, 255, 255), extraBlur, false);
             }
         }
@@ -261,7 +289,7 @@ public final class LyricRenderer {
     // ------------------------------------------------------------------ 旧当前行：上移时模糊淡出
 
     private void drawPastLine(Canvas canvas, LineLayout ll, float lineTop, float anchorY,
-                              float left, float centerW, boolean center, float rowH) {
+                              float left, float rowH) {
         float dy = anchorY - lineTop;
         if (dy < 0f) dy = 0f;
         float t = clamp01(dy / (rowH * 0.92f));
@@ -274,16 +302,15 @@ public final class LyricRenderer {
         for (RowLayout row : ll.rows) {
             if (row.text == null || row.text.isEmpty()) continue;
             float baseline = lineTop + row.top + baselineOffset;
-            float rowX = rowX(left, centerW, row, center);
-            drawText(canvas, row.text, rowX, baseline, layout.textSizePx,
+            drawText(canvas, row.text, left, baseline, layout.textSizePx,
                     Color.argb(alpha, 255, 255, 255), blurDp, true);
         }
     }
 
     // ------------------------------------------------------------------ 后续行：按距离逐级模糊变暗
 
-    private void drawUpcomingLine(Canvas canvas, LineLayout ll, float lineTop, float left, float centerW,
-                                  boolean center, float bottomY, int dist, float rowH) {
+    private void drawUpcomingLine(Canvas canvas, LineLayout ll, float lineTop, float left,
+                                  float bottomY, int dist, float rowH) {
         if (dist < 1) return;
         int idx = Math.min(dist - 1, NEXT_ALPHA.length - 1);
         float alpha = NEXT_ALPHA[idx];
@@ -306,16 +333,9 @@ public final class LyricRenderer {
         for (RowLayout row : ll.rows) {
             if (row.text == null || row.text.isEmpty()) continue;
             float baseline = lineTop + row.top + baselineOffset;
-            float rowX = rowX(left, centerW, row, center);
-            drawText(canvas, row.text, rowX, baseline, layout.textSizePx,
+            drawText(canvas, row.text, left, baseline, layout.textSizePx,
                     Color.argb(a, 255, 255, 255), blurDp, true);
         }
-    }
-
-    /** 每行水平居中时按行宽算左偏移；关闭居中保持原来的左对齐。 */
-    private static float rowX(float left, float centerW, RowLayout row, boolean center) {
-        if (!center) return left;
-        return left + Math.max(0f, (centerW - row.width) / 2f);
     }
 
     // ------------------------------------------------------------------ 文字绘制
@@ -370,7 +390,7 @@ public final class LyricRenderer {
 
     // ------------------------------------------------------------------ 排版
 
-    private DocLayout buildLayout(LyricDoc doc, float sizePx, float maxW) {
+    private DocLayout buildLayout(LyricDoc doc, float sizePx, float maxW, boolean center) {
         paint.setTypeface(TF_BOLD);
         paint.setTextSize(sizePx);
         paint.setShader(null);
@@ -460,6 +480,7 @@ public final class LyricRenderer {
                 row.text = row.sb.toString();
                 ll.rows.add(row);
             }
+            if (center) rebalanceOrphan(ll.rows, sizePx);
             ll.height = Math.max(1, ll.rows.size()) * rowH;
             out.lines.add(ll);
             out.tops[i] = y;
@@ -485,6 +506,33 @@ public final class LyricRenderer {
             row.pos.add(p);
             row.width += tw;
             row.sb.append(tx);
+        }
+    }
+
+    /**
+     * 居中模式下避免最后一行只剩一个字（如「…还能多 / 久」）：把上一行末尾一个字挪到末行，
+     * 至少凑成两字，再按整句块左对齐居中；只动一行，不改变行数。
+     */
+    private static void rebalanceOrphan(ArrayList<RowLayout> rows, float sizePx) {
+        if (rows.size() < 2) return;
+        RowLayout last = rows.get(rows.size() - 1);
+        RowLayout prev = rows.get(rows.size() - 2);
+        float minW = sizePx * 2.0f;
+        int guard = 0;
+        while (last.width < minW && prev.pos.size() > 1 && guard++ < 4) {
+            Pos moved = prev.pos.remove(prev.pos.size() - 1);
+            String mt = moved.token == null || moved.token.text == null ? "" : moved.token.text;
+            if (mt.isEmpty()) break;
+            prev.width = Math.max(0f, prev.width - moved.width);
+            int idx = prev.sb.lastIndexOf(mt);
+            if (idx >= 0) prev.sb.delete(idx, idx + mt.length());
+            prev.text = prev.sb.toString();
+            for (Pos p : last.pos) p.x += moved.width;
+            moved.x = 0f;
+            last.pos.add(0, moved);
+            last.width += moved.width;
+            last.sb.insert(0, mt);
+            last.text = last.sb.toString();
         }
     }
 
