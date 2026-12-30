@@ -2,11 +2,21 @@ package com.vos.iosbar;
 
 import com.moyu.musiclocklyric.Keys;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /** MusicLockLyric 2.1.1 插件清单（declarative manifest）应用。 */
 public final class MllPlugins {
@@ -73,6 +83,109 @@ public final class MllPlugins {
             return "已应用主题「" + name + "」";
         } catch (Throwable t) {
             return "应用失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+        }
+    }
+
+    private static byte[] httpBytes(String url, int maxBytes) throws Exception {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(12000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "MusicLockLyric/2.1.1 Vos");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (bos.size() + n > maxBytes) throw new Exception("文件超过 1 MB 限制");
+                bos.write(buf, 0, n);
+            }
+            in.close();
+            return bos.toByteArray();
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static String shaHex(byte[] b) throws Exception {
+        byte[] d = MessageDigest.getInstance("SHA-256").digest(b);
+        StringBuilder sb = new StringBuilder();
+        for (byte x : d) sb.append(String.format("%02x", x & 0xff));
+        return sb.toString();
+    }
+
+    /** 从 URL 下载 .mllpack（ZIP，最多 1 MB），解出 manifest.json 并应用；可选校验 SHA-256。 */
+    public static String installPackFromUrl(String url, String sha) {
+        try {
+            if (url == null || url.trim().isEmpty()) return "请输入插件包 URL";
+            byte[] data = httpBytes(url.trim(), 1048576);
+            if (sha != null && !sha.trim().isEmpty() && !shaHex(data).equalsIgnoreCase(sha.trim())) return "SHA-256 校验失败";
+            byte[] manifest = null;
+            ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(data));
+            try {
+                ZipEntry e;
+                while ((e = zis.getNextEntry()) != null) {
+                    if (!e.getName().equals("manifest.json")) continue;
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = zis.read(buf)) > 0) {
+                        if (bos.size() + n > 65536) throw new Exception("manifest.json 过大");
+                        bos.write(buf, 0, n);
+                    }
+                    manifest = bos.toByteArray();
+                    break;
+                }
+            } finally {
+                zis.close();
+            }
+            if (manifest == null) return "压缩包内缺少 manifest.json";
+            String result = applyManifest(new String(manifest, StandardCharsets.UTF_8));
+            if (result.startsWith("已应用")) {
+                JSONObject rec = new JSONObject();
+                try {
+                    JSONObject m = new JSONObject(new String(manifest, StandardCharsets.UTF_8));
+                    rec.put("id", m.optString("id", ""));
+                    rec.put("name", m.optString("name", ""));
+                } catch (Throwable ignored) { }
+                rec.put("url", url.trim());
+                rec.put("sha256", shaHex(data));
+                JSONArray arr;
+                try { arr = new JSONArray(Remote.allTyped(Keys.GROUP).getOrDefault(Keys.K_PLUGINS, "[]").toString()); }
+                catch (Throwable t) { arr = new JSONArray(); }
+                arr.put(rec);
+                Map<String, Object> m = new HashMap<>();
+                m.put(Keys.K_PLUGINS, arr.toString());
+                Remote.putAllTyped(Keys.GROUP, m);
+            }
+            return result;
+        } catch (Throwable t) {
+            return "安装失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+        }
+    }
+
+    /** 拉取远程索引（JSON 数组或 {"plugins":[...]}），返回插件数组。 */
+    public static String fetchIndexText(String url) {
+        try {
+            if (url == null || url.trim().isEmpty()) return "请输入索引 URL";
+            byte[] data = httpBytes(url.trim(), 524288);
+            String text = new String(data, StandardCharsets.UTF_8);
+            Object v = new org.json.JSONTokener(text).nextValue();
+            JSONArray arr;
+            if (v instanceof JSONArray) arr = (JSONArray) v;
+            else arr = ((JSONObject) v).optJSONArray("plugins");
+            if (arr == null || arr.length() == 0) return "索引为空";
+            JSONObject first = arr.optJSONObject(0);
+            if (first == null) return "索引为空";
+            String packUrl = first.optString("url", "");
+            if (packUrl.isEmpty()) packUrl = first.optString("download", "");
+            return "索引共 " + arr.length() + " 个插件；首个：" + first.optString("name", first.optString("id", "")) + (packUrl.isEmpty() ? "" : "\n" + packUrl);
+        } catch (Throwable t) {
+            return "拉取失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
         }
     }
 }

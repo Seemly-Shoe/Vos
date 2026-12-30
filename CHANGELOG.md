@@ -6,12 +6,11 @@
 - **换行 / 逐词特效**：无 / 连击（COMBO）/ Arcade 震爆 / 像素爆破 / 碎片飞散；特效强度 1–3 档；换行排版保留 Vos 的单句自适应、整句块居中、避免单字尾巴
 - **AI 翻译副行**：OpenAI 兼容 API，当前行下方显示译文；设置项包含开关、API 地址、Key、模型、目标语言
 - **自定义歌词 API**：JSON 数组配置 `name/url/searchUrl/lyricPath` 等，在线歌词优先查自定义源，再回退 AMLL / LRCLIB / 网易云
-- **插件包（声明式清单）**：设置页粘贴插件清单 JSON，校验 schema/id/params 后应用布局、主题色、弹跳、特效、模糊、偏移等；支持常用参数映射
+- **插件包**：设置页粘贴插件清单 JSON，校验 schema/id/params 后应用布局、主题色、弹跳、特效、模糊、偏移等；支持 `.mllpack` URL 下载安装（最大 1 MB、可选 SHA-256 校验、解出 manifest.json）和远程索引 URL 拉取检查
 - **自动化命令**：`musiclocklyric://action?cmd=...`，支持 enabled / show_lyric / blur_bg / online / word / bounce_mode / layout / effect / theme / accent / lyric_blur / size / top / offset / strength / dim / bg_strength / haptic / anim / effect_strength / translate 等
 - **前置批次**：Vinyl 唱片布局、主题预设/高亮色/柔光/震动、居中默认开、后续行模糊 0–100、弹跳预设、全局偏移
 
 ### 说明
-- 插件 `.mllpack` ZIP 导入与远程索引列表尚未实现；当前插件入口为清单 JSON 应用
 - 换行逻辑仍为 Vos 原有实现，不替换为上游排版
 
 ## v4.73

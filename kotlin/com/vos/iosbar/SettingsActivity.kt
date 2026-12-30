@@ -2226,6 +2226,9 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
     var trLang by remember(ready) { mutableStateOf(prefs[Keys.K_TRANSLATE_LANG]?.toString() ?: Keys.D_TRANSLATE_LANG) }
     var customApis by remember(ready) { mutableStateOf(prefs[Keys.K_CUSTOM_APIS]?.toString() ?: Keys.D_CUSTOM_APIS) }
     var pluginManifest by remember(ready) { mutableStateOf(prefs["plugin_manifest_draft"]?.toString() ?: "") }
+    var pluginUrl by remember(ready) { mutableStateOf(prefs["plugin_url_draft"]?.toString() ?: "") }
+    var pluginSha by remember(ready) { mutableStateOf(prefs["plugin_sha_draft"]?.toString() ?: "") }
+    var pluginIndex by remember(ready) { mutableStateOf(prefs["plugin_index_url"]?.toString() ?: "") }
     var online by remember(ready) { mutableStateOf(Keys.parseBool(prefs[Keys.K_ONLINE], Keys.D_ONLINE)) }
     var topPct by remember(ready) {
         mutableFloatStateOf(Keys.parseInt(prefs[Keys.K_TOP_PCT], Keys.D_TOP_PCT, Keys.TOP_MIN, Keys.TOP_MAX).toFloat())
@@ -2607,6 +2610,53 @@ private fun MusicLockDetail(colors: CouiPageColors, ready: Boolean) {
                 } catch (t: Throwable) {
                     android.widget.Toast.makeText(ctx, "应用失败：" + t.message, android.widget.Toast.LENGTH_SHORT).show()
                 }
+            },
+        )
+        Divider()
+        MllInputRow(
+            colors = colors,
+            title = "插件包 URL（.mllpack）",
+            summary = "下载 ZIP（最大 1 MB），解出 manifest.json 并应用；同时记录到已安装插件",
+            value = pluginUrl,
+            enabled = ready && enabled,
+            onChange = { pluginUrl = it; mllPut("plugin_url_draft", it) },
+        )
+        Divider()
+        MllInputRow(
+            colors = colors,
+            title = "插件包 SHA-256（可选）",
+            summary = "填写后校验下载包；留空不校验",
+            value = pluginSha,
+            enabled = ready && enabled,
+            onChange = { pluginSha = it; mllPut("plugin_sha_draft", it) },
+        )
+        Divider()
+        LinkRow(
+            title = "下载并安装插件包",
+            summary = "校验 manifest（schema/id/params）后应用到锁屏样式",
+            enabled = ready && enabled && pluginUrl.trim().isNotEmpty(),
+            onClick = {
+                val r = MllPlugins.installPackFromUrl(pluginUrl, pluginSha)
+                android.widget.Toast.makeText(ctx, r, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
+        Divider()
+        MllInputRow(
+            colors = colors,
+            title = "远程主题索引 URL",
+            summary = "拉取 JSON 数组或 {\"plugins\":[...]}，显示插件数量和第一个插件包地址",
+            value = pluginIndex,
+            enabled = ready && enabled,
+            onChange = { pluginIndex = it; mllPut("plugin_index_url", it) },
+        )
+        Divider()
+        LinkRow(
+            title = "拉取远程索引",
+            summary = "只检查索引并显示首个插件地址；确认后可复制到上面的插件包 URL 安装",
+            enabled = ready && enabled && pluginIndex.trim().isNotEmpty(),
+            onClick = {
+                val r = MllPlugins.fetchIndexText(pluginIndex)
+                android.widget.Toast.makeText(ctx, r, android.widget.Toast.LENGTH_SHORT).show()
             },
         )
     }
