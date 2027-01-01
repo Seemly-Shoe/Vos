@@ -1,5 +1,15 @@
 # 更新日志
 
+## v4.89
+
+### 修复
+- 歌词上岛仍触发 SystemUI 被 “Too many Binders sent to SYSTEM” 杀掉：`LyricBridge` 改为事件驱动：
+  - `OnActiveSessionsChangedListener` 监听活动会话
+  - `MediaController.Callback` 接收元数据 / 播放状态变化
+  - 只在换会话或 **每 5 秒兜底扫描** 时调用 `getActiveSessions` / `getMetadata` / `getPlaybackState`
+  - 1 秒本地 tick 只推算歌词位置并发广播（换行/换歌/状态变化 + 3 秒心跳）
+- 副作用：个别播放器拖动进度后不回调时，位置最多 5 秒后由兜底扫描校正；换歌/暂停/继续走 Callback 实时更新
+
 ## v4.88
 
 ### 修复

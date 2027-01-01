@@ -5,6 +5,8 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 
 import java.util.List;
@@ -45,6 +47,15 @@ final class LyricBridge {
     private static String lastSentKey = "";
     private static long lastSentAt;
     private static final MediaSessionPick sessionPick = new MediaSessionPick();
+    /** 事件驱动：缓存 Controller + Callback，5 秒才兜底扫一次 getActiveSessions，避免每 tick 向 system_server 发 Binder。 */
+    private static final long SESSION_SCAN_MS = 5000L;
+    private static final Object SESSION_LOCK = new Object();
+    private static MediaController ctrl;
+    private static MediaController.Callback ctrlCallback;
+    private static volatile MediaMetadata cachedMd;
+    private static volatile PlaybackState cachedSt;
+    private static volatile String cachedPkg = "";
+    private static long lastSessionScan;
 
     private LyricBridge() {}
 
@@ -72,7 +83,65 @@ final class LyricBridge {
         }
         // 1 秒轮询：MediaSessionManager.getActiveSessions / getMetadata 都是向 system_server 发 Binder；
         // 之前 250ms 轮询导致 SystemUI 被 “Too many Binders sent to SYSTEM” 杀掉。
+        try {
+            Context c = app();
+            MediaSessionManager msm = c == null ? null
+                    : (MediaSessionManager) c.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm != null) {
+                final Handler h = new Handler(Looper.getMainLooper());
+                msm.addOnActiveSessionsChangedListener(list -> {
+                    try {
+                        synchronized (SESSION_LOCK) {
+                            selectSession(list);
+                            lastSessionScan = SystemClock.uptimeMillis();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }, null, h);
+            }
+        } catch (Throwable ignored) {
+        }
         pool.scheduleWithFixedDelay(LyricBridge::tick, 0, 1000, TimeUnit.MILLISECONDS);
+    }
+
+    private static void selectSession(List<MediaController> list) {
+        MediaController best = sessionPick.pick(list);
+        if (best == ctrl && best != null) return;
+        if (ctrl != null && ctrlCallback != null) {
+            try { ctrl.unregisterCallback(ctrlCallback); } catch (Throwable ignored) { }
+        }
+        ctrl = best;
+        ctrlCallback = null;
+        cachedMd = null;
+        cachedSt = null;
+        cachedPkg = "";
+        if (best == null) return;
+        try {
+            cachedPkg = nz(best.getPackageName());
+            cachedMd = best.getMetadata();
+            cachedSt = best.getPlaybackState();
+            ctrlCallback = new MediaController.Callback() {
+                @Override public void onMetadataChanged(MediaMetadata md) {
+                    cachedMd = md;
+                }
+                @Override public void onPlaybackStateChanged(PlaybackState st) {
+                    cachedSt = st;
+                }
+                @Override public void onSessionDestroyed() {
+                    synchronized (SESSION_LOCK) {
+                        if (ctrl == best) {
+                            ctrl = null;
+                            ctrlCallback = null;
+                            cachedMd = null;
+                            cachedSt = null;
+                            cachedPkg = "";
+                        }
+                    }
+                }
+            };
+            best.registerCallback(ctrlCallback);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void tick() {
@@ -82,21 +151,31 @@ final class LyricBridge {
             MediaSessionManager msm =
                     (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
             if (msm == null) return;
-            List<MediaController> list = msm.getActiveSessions(null);
-            MediaController best = sessionPick.pick(list);
+            MediaController best;
+            synchronized (SESSION_LOCK) {
+                long nowScan = SystemClock.uptimeMillis();
+                if (ctrl == null || nowScan - lastSessionScan >= SESSION_SCAN_MS) {
+                    try {
+                        selectSession(msm.getActiveSessions(null));
+                        lastSessionScan = nowScan;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                best = ctrl;
+            }
             if (best == null) {
                 if (!"".equals(lastMetaWritten) && Conf.put(KEY, "")) lastMetaWritten = "";
                 return;
             }
-            MediaMetadata md = best.getMetadata();
-            PlaybackState st = best.getPlaybackState();
+            MediaMetadata md = cachedMd;
+            PlaybackState st = cachedSt;
             if (md == null) return;
             String title = nz(md.getString(MediaMetadata.METADATA_KEY_TITLE));
             String artist = nz(md.getString(MediaMetadata.METADATA_KEY_ARTIST));
             if (artist.isEmpty()) artist = nz(md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST));
             // mediaId / 包名：island 进程读不到媒体会话，换歌判定靠这里带过去
             String mediaId = nz(md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID));
-            String pkg = nz(best.getPackageName());
+            String pkg = cachedPkg;
             long duration = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
             String album = nz(md.getString(MediaMetadata.METADATA_KEY_ALBUM));
             long queueId = st == null ? -1L : st.getActiveQueueItemId();
