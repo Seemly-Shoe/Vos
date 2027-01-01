@@ -49,7 +49,7 @@ final class IslandGlass {
     }
 
     /** 不管诊断开关，直接写一行（只用在一次性的结构 dump 上）。 */
-    static final String BUILD = "v4.86";
+    static final String BUILD = "v4.87";
 
     /** 两个落盘点：外部目录不行就写插件自己的外部私有目录。 */
     private static void writeLog(String line) {
@@ -63,6 +63,12 @@ final class IslandGlass {
                 java.io.File f = new java.io.File(p);
                 java.io.File dir = f.getParentFile();
                 if (dir != null && !dir.exists()) dir.mkdirs();
+                // 日志轮转：单文件超过 8MB 就滚到 .old，避免无限增长
+                if (f.exists() && f.length() > 8L * 1024L * 1024L) {
+                    java.io.File old = new java.io.File(p + ".old");
+                    if (old.exists()) old.delete();
+                    f.renameTo(old);
+                }
                 java.io.FileWriter w = new java.io.FileWriter(f, true);
                 w.write(line);
                 w.close();

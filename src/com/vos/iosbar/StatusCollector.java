@@ -428,7 +428,7 @@ public final class StatusCollector {
             }
             if (vpn && !vpnSeenLogged) {
                 vpnSeenLogged = true;
-                try { IslandGlass.always("sbicons vpn detected"); } catch (Throwable ignored) {}
+                try { if (Conf.flag("island_glass_debug", false)) IslandGlass.always("sbicons vpn detected"); } catch (Throwable ignored) {}
             }
             st.vpn = vpn;
         } catch (Throwable ignored) {
@@ -1222,6 +1222,7 @@ public final class StatusCollector {
      * native/cache/settings）；状态变化或 30s 节流。原生视图 dump 由 BtNativeProbe 输出 `btview ...`。
      */
     private void btDiag(BtDiag g) {
+        if (!Conf.flag("island_glass_debug", false)) return;
         long now = SystemClock.uptimeMillis();
         String icon;
         if (g.headsetBt) {

@@ -529,7 +529,7 @@ final class IslandLyrics {
                 }
                 if (SystemClock.uptimeMillis() - lastPortDbg > 2000) {
                     lastPortDbg = SystemClock.uptimeMillis();
-                    IslandGlass.always("port feed title=" + t2 + " artist=" + a2
+                    if (Conf.flag("island_glass_debug", false)) IslandGlass.always("port feed title=" + t2 + " artist=" + a2
                             + " lrcLines=" + (pl == null ? -1 : pl.lines.length)
                             + " pos=" + pos + " idx=" + idx);
                 }

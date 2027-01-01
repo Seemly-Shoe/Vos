@@ -262,7 +262,7 @@ public final class BarRenderer {
             timeDy = -(line2Half + 0.5f * gap);
             line2Dy = timeHalf + 0.5f * gap;
         }
-        if (android.os.SystemClock.uptimeMillis() - lastClockLog > 1500) {
+        if (Conf.flag("island_glass_debug", false) && android.os.SystemClock.uptimeMillis() - lastClockLog > 1500) {
             lastClockLog = android.os.SystemClock.uptimeMillis();
             IslandGlass.always("sbclock x=" + Math.round(drawX) + " w=" + Math.round(blockW)
                     + " limit=" + (s.avoid == null ? -1 : Math.round(s.avoid.left))
@@ -536,7 +536,7 @@ public final class BarRenderer {
         boolean hideIcons = Conf.flag("sb_island_hide_icons", false) && s.islandExpanded;
         if ((s.sysIconMask & 32) != 0) {
             long nowV = android.os.SystemClock.uptimeMillis();
-            if (nowV - lastVpnLogAt > 4000L) {
+            if (Conf.flag("island_glass_debug", false) && nowV - lastVpnLogAt > 4000L) {
                 lastVpnLogAt = nowV;
                 try {
                     IslandGlass.always("sbicons vpn=" + st.vpn + " hide=" + hideIcons

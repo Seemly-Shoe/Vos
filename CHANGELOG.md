@@ -1,5 +1,11 @@
 # 更新日志
 
+## v4.87
+
+### 优化
+- 简化诊断日志：`bt diag`/`bt diag2`、`sbclock`、`sbclip`、`sbicons`、`port feed` 等高频日志改为受「记录诊断日志」开关控制，默认不再刷屏；`island-diag.log` 单文件超过 8MB 自动轮转为 `.old`
+- 关键日志保留：`module boot`、`!!CRASH`、hook/错误、`recents`、歌词/岛异常等
+
 ## v4.86
 
 ### 修复
