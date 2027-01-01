@@ -1,5 +1,11 @@
 # 更新日志
 
+## v4.88
+
+### 修复
+- 歌词上岛仍偶发 SystemUI 重启/黑屏：`LyricBridge` 的媒体会话轮询从 250ms 降到 1 秒（`getActiveSessions` / `getMetadata` 每次都会向 system_server 发 Binder，之前 4 次/秒累积触发 “Too many Binders sent to SYSTEM”）；广播心跳放宽到 3 秒
+- 日志证据：v4.87 下仍有 `Uid 10072 sent too many Binders to uid 1000` → `am_kill com.android.systemui / com.vivo.systemuiplugin:island`
+
 ## v4.87
 
 ### 优化

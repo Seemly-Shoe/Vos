@@ -70,7 +70,9 @@ final class LyricBridge {
             }
         } catch (Throwable ignored) {
         }
-        pool.scheduleWithFixedDelay(LyricBridge::tick, 0, 250, TimeUnit.MILLISECONDS);
+        // 1 秒轮询：MediaSessionManager.getActiveSessions / getMetadata 都是向 system_server 发 Binder；
+        // 之前 250ms 轮询导致 SystemUI 被 “Too many Binders sent to SYSTEM” 杀掉。
+        pool.scheduleWithFixedDelay(LyricBridge::tick, 0, 1000, TimeUnit.MILLISECONDS);
     }
 
     private static void tick() {
@@ -133,14 +135,14 @@ final class LyricBridge {
                 lastLrc = lrc;
             }
             updateLine(lrc, title + "|" + lrc.length(), pos);
-            // 限流：不再每 250ms 发一次广播。只在换歌/换行/播放状态变化时发，外加 2 秒心跳；
+            // 限流：只在换歌/换行/播放状态变化时发广播，外加 3 秒心跳；
             // 之前 4 次/秒的 LYRIC 广播让 SystemUI 向 system_server 发太多 Binder，
             // 被 ActivityManager 以 “Too many Binders sent to SYSTEM” 杀掉 → 整屏黑屏。
             long nowMs = SystemClock.uptimeMillis();
             String bkey = title + "\u0001" + artist + "\u0001" + lastLrc.length() + "\u0001"
                     + lineNow + "\u0001" + nextNow + "\u0001" + playing + "\u0001" + mediaId
                     + (playing ? "" : ("\u0001" + (pos / 800L)));
-            boolean sendDue = !bkey.equals(lastSentKey) || nowMs - lastSentAt >= 2000L;
+            boolean sendDue = !bkey.equals(lastSentKey) || nowMs - lastSentAt >= 3000L;
             if (!sendDue) return;
             lastSentKey = bkey;
             lastSentAt = nowMs;
