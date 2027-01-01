@@ -158,7 +158,7 @@ private val MODE_LABELS = listOf(
 )
 
 private const val APP_NAME = "Vos"
-private const val VERSION = "v4.89"
+private const val VERSION = "v4.90"
 private const val DEVELOPER = "SeemlyShoe"
 private const val PROFILE_URL = "https://www.coolapk.com/u/28510540"
 private const val COOLAPK_URI = "coolmarket://u/28510540"
@@ -169,13 +169,11 @@ private data class UpdateInfo(val version: String, val url: String, val notes: S
 private object UpdateCenter {
     var info by mutableStateOf<UpdateInfo?>(null)
     var result by mutableStateOf<String?>(null)
-    var checking by mutableStateOf(false)
     private var lastCheck = 0L
 
     fun check(ctx: Context, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && (checking || now - lastCheck < 6L * 3600L * 1000L)) return
-        checking = true
+        if (!force && now - lastCheck < 6L * 3600L * 1000L) return
         lastCheck = now
         result = null
         Thread({
@@ -219,8 +217,6 @@ private object UpdateCenter {
                 info = UpdateInfo(tag, url, notes)
             } catch (t: Throwable) {
                 if (force) result = "检查更新失败：网络异常，请稍后重试"
-            } finally {
-                checking = false
             }
         }, "VosUpdateCheck").start()
     }
@@ -688,7 +684,7 @@ private fun Shell() {
     )
 
     LoadingDialog(
-        visible = checking || UpdateCenter.checking,
+        visible = checking,
         message = "正在检查 root 权限…",
         material = material,
         backdrop = backdrop,
